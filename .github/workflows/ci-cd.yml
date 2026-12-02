@@ -88,6 +88,32 @@ jobs:
       env:
         DATABASE_URL: postgresql://postgres:postgres@localhost:5432/petra_ai_test
 
+    # The `agent` schema, its search view and the petra_agent_ro role live only
+    # in raw SQL, outside anything Prisma models, so nothing else would notice
+    # if they broke. The check queries the view as the role, writes and
+    # searches an embedding, and asserts the role is refused on `public`.
+    #
+    # The replay applies every migration to a second database in the same
+    # cluster, where the role already exists — what Prisma's shadow database
+    # does on every `migrate dev`. Roles are cluster-wide, so an unguarded
+    # CREATE ROLE passes the first run and fails this one.
+    - name: Check the agent schema and role on the fresh database
+      run: |
+        psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
+          -f services/api/prisma/checks/agent-schema.sql
+        psql "$ADMIN_URL" -v ON_ERROR_STOP=1 \
+          -c 'CREATE DATABASE petra_ai_replay'
+        DATABASE_URL="$REPLAY_URL" \
+          pnpm --filter @petra/api exec prisma migrate deploy
+        psql "$REPLAY_URL" -v ON_ERROR_STOP=1 \
+          -f services/api/prisma/checks/agent-schema.sql
+        psql "$ADMIN_URL" -v ON_ERROR_STOP=1 \
+          -c 'DROP DATABASE petra_ai_replay'
+      env:
+        DATABASE_URL: postgresql://postgres:postgres@localhost:5432/petra_ai_test
+        REPLAY_URL: postgresql://postgres:postgres@localhost:5432/petra_ai_replay
+        ADMIN_URL: postgresql://postgres:postgres@localhost:5432/postgres
+
     # Proves the agent's projected read model actually matches the migrated
     # database, not just the schema file it was generated from.
     - name: Verify the agent's read model against the migrated database
@@ -151,12 +177,30 @@ jobs:
           agent-py:
             - 'services/agent-py/**'
             - 'packages/agent-contract/**'
+            # The Postgres tests apply these, and read the agent schema they create.
+            - 'services/api/prisma/migrations/**'
 
   agent-py:
     name: Python agent
     runs-on: ubuntu-latest
     needs: changes
     if: needs.changes.outputs.agent-py == 'true'
+
+    # For the integration tests (pytest -m integration): each creates its own
+    # database, applies every API migration, and runs the indexer and the
+    # hybrid retrieval query as petra_agent_ro.
+    services:
+      postgres:
+        image: pgvector/pgvector:pg15
+        env:
+          POSTGRES_PASSWORD: postgres
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
 
     defaults:
       run:
@@ -185,8 +229,19 @@ jobs:
     - name: Type check
       run: uv run mypy src tests
 
-    - name: Run tests
-      run: uv run pytest
+    # The real-model test stays opt-in (PETRA_MODEL_TESTS=1): it downloads
+    # ~90 MB from Hugging Face, and the adapter's own logic is covered without it.
+    - name: Unit tests
+      run: uv run pytest -m "not integration"
+
+    # Against the Postgres service above. PETRA_REQUIRE_POSTGRES turns a
+    # missing database into a failure, so this step can never pass by
+    # skipping everything.
+    - name: Integration tests (Postgres)
+      run: uv run pytest -m integration
+      env:
+        PETRA_TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/postgres
+        PETRA_REQUIRE_POSTGRES: '1'
 
     # contract.schema.json and contract.py are generated from the zod contract,
     # so a contract change that was never regenerated fails here rather than as

@@ -16,6 +16,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from petra_agent.ports import (
+    RRF_K,
     Cache,
     Candidate,
     CandidateFilter,
@@ -24,11 +25,16 @@ from petra_agent.ports import (
     Completion,
     Embedder,
     EmbeddingIndex,
+    EmbeddingRow,
     FoodDatabase,
     FoodMatch,
+    FusedCandidate,
     GraphNode,
+    HybridQuery,
     HydratedRecipe,
     Image,
+    IndexedState,
+    IndexEntry,
     IngredientLine,
     JsonValue,
     LibraryRecipe,
@@ -39,7 +45,9 @@ from petra_agent.ports import (
     OverflowSource,
     RecipeDocument,
     RecipeLibrary,
+    Retriever,
     SearchCapability,
+    Signal,
     TurnSink,
     VisionModel,
     VisionTask,
@@ -226,6 +234,13 @@ class StoredRecipe:
     rating: float = 0.0
 
 
+@dataclass(frozen=True)
+class StoredEmbedding:
+    model_id: str
+    content_hash: str
+    vector: tuple[float, ...]
+
+
 def _has_word(term: str, text: str) -> bool:
     return re.search(rf"\b{re.escape(term)}\b", text, re.IGNORECASE) is not None
 
@@ -236,7 +251,7 @@ def _overlap(query: set[str], text: str | None) -> float:
 
 
 @dataclass
-class FakeRecipeStore(RecipeLibrary, EmbeddingIndex):
+class FakeRecipeStore(RecipeLibrary, Retriever, EmbeddingIndex):
     """The recipe tables, both halves: what retrieval reads and what indexing writes.
 
     The candidate filter is applied the way the SQL applies it (whole-word,
@@ -252,8 +267,13 @@ class FakeRecipeStore(RecipeLibrary, EmbeddingIndex):
     lexical: bool = True
     vectors: bool = True
     fail: set[str] = field(default_factory=set)
-    embeddings: dict[tuple[str, str], list[float]] = field(default_factory=dict)
+    # One row per recipe, as in agent.recipe_embedding.
+    embeddings: dict[str, StoredEmbedding] = field(default_factory=dict)
     filters: list[CandidateFilter] = field(default_factory=list)
+    # Every upsert call, rows included, so a test can assert that none happened.
+    upserts: list[list[EmbeddingRow]] = field(default_factory=list)
+    # Every retrieve call, so a test can assert what core asked for.
+    queries: list[HybridQuery] = field(default_factory=list)
 
     def _check(self, method: str) -> None:
         if method in self.fail:
@@ -267,7 +287,7 @@ class FakeRecipeStore(RecipeLibrary, EmbeddingIndex):
 
         def safe(r: StoredRecipe) -> bool:
             texts = [r.title, *(i.name for i in r.ingredients)]
-            return not any(_has_word(t, x) for t in where.blocked_terms for x in texts)
+            return not any(_has_word(t, x) for t in where.blocked_terms if t for x in texts)
 
         return [r for r in self.recipes if visible(r) and safe(r)]
 
@@ -285,7 +305,7 @@ class FakeRecipeStore(RecipeLibrary, EmbeddingIndex):
 
     async def capability(self, model: str) -> SearchCapability:
         self._check("capability")
-        embedded = sum(m == model for _, m in self.embeddings)
+        embedded = sum(e.model_id == model for e in self.embeddings.values())
         return SearchCapability(self.lexical, self.vectors, embedded)
 
     async def pantry_candidates(
@@ -328,10 +348,52 @@ class FakeRecipeStore(RecipeLibrary, EmbeddingIndex):
             raise RuntimeError("type vector does not exist")
         scored: list[tuple[float, StoredRecipe]] = []
         for recipe in self._eligible(where):
-            stored = self.embeddings.get((recipe.id, model))
-            if stored is not None:
-                scored.append((sum(a * b for a, b in zip(stored, vector, strict=True)), recipe))
+            stored = self.embeddings.get(recipe.id)
+            if stored is not None and stored.model_id == model:
+                score = sum(a * b for a, b in zip(stored.vector, vector, strict=True))
+                scored.append((score, recipe))
         return self._ranked(scored, limit)
+
+    async def retrieve(self, query: HybridQuery) -> list[FusedCandidate]:
+        """The three signals above, fused by RRF over 1-based ranks, hydrated, as the SQL does."""
+        self._check("retrieve")
+        self.queries.append(query)
+        ranks: dict[str, dict[Signal, int]] = {}
+        for signal in query.signals:
+            if signal == "pantry":
+                hits = await self.pantry_candidates(
+                    query.pantry_items, query.where, query.per_signal
+                )
+            elif signal == "lexical":
+                assert query.lexical_text is not None
+                hits = await self.lexical_candidates(
+                    query.lexical_text, query.where, query.per_signal
+                )
+            else:
+                assert query.vector is not None and query.model is not None
+                hits = await self.semantic_candidates(
+                    query.vector, query.model, query.where, query.per_signal
+                )
+            for hit in hits:
+                ranks.setdefault(hit.id, {})[signal] = hit.rank + 1
+        scored = sorted(
+            (
+                (sum(1.0 / (RRF_K + rank) for rank in by_signal.values()), recipe_id)
+                for recipe_id, by_signal in ranks.items()
+            ),
+            key=lambda pair: (-pair[0], pair[1]),
+        )[: query.limit]
+        hydrated = await self.hydrate([recipe_id for _, recipe_id in scored])
+        return [
+            FusedCandidate(
+                recipe=hydrated[recipe_id],
+                score=score,
+                pantry_rank=ranks[recipe_id].get("pantry"),
+                lexical_rank=ranks[recipe_id].get("lexical"),
+                semantic_rank=ranks[recipe_id].get("semantic"),
+            )
+            for score, recipe_id in scored
+        ]
 
     async def hydrate(self, ids: Sequence[str]) -> Mapping[str, HydratedRecipe]:
         self._check("hydrate")
@@ -357,25 +419,54 @@ class FakeRecipeStore(RecipeLibrary, EmbeddingIndex):
             return None
         return LibraryRecipe(recipe.id, recipe.servings, recipe.ingredients)
 
+    @staticmethod
+    def _document(r: StoredRecipe) -> RecipeDocument:
+        return RecipeDocument(
+            id=r.id,
+            title=r.title,
+            description=r.description,
+            cuisine=r.cuisine,
+            tags=r.tags,
+            ingredient_names=tuple(i.name for i in r.ingredients),
+            instructions=r.instructions,
+        )
+
     async def documents(self, ids: Sequence[str]) -> list[RecipeDocument]:
         self._check("documents")
+        return [self._document(r) for r in map(self._get, ids) if r is not None]
+
+    async def scan(self, after: str | None, limit: int) -> list[IndexEntry]:
+        self._check("scan")
+        ordered = sorted(self.recipes, key=lambda r: r.id)
+        page = [r for r in ordered if after is None or r.id > after][:limit]
         return [
-            RecipeDocument(
-                id=r.id,
-                title=r.title,
-                description=r.description,
-                cuisine=r.cuisine,
-                tags=r.tags,
-                ingredient_names=tuple(i.name for i in r.ingredients),
-                instructions=r.instructions[:2],
+            IndexEntry(
+                self._document(r),
+                None
+                if (e := self.embeddings.get(r.id)) is None
+                else IndexedState(e.model_id, e.content_hash),
             )
-            for r in map(self._get, ids)
-            if r is not None
+            for r in page
         ]
 
-    async def write_vector(self, recipe_id: str, vector: Sequence[float], model: str) -> None:
-        self._check("write_vector")
-        self.embeddings[(recipe_id, model)] = list(vector)
+    async def upsert(self, model_id: str, rows: Sequence[EmbeddingRow]) -> int:
+        self._check("upsert")
+        self.upserts.append(list(rows))
+        changed = 0
+        for row in rows:
+            if self._get(row.recipe_id) is None:
+                continue
+            current = self.embeddings.get(row.recipe_id)
+            if current is not None and (current.model_id, current.content_hash) == (
+                model_id,
+                row.content_hash,
+            ):
+                continue
+            self.embeddings[row.recipe_id] = StoredEmbedding(
+                model_id, row.content_hash, tuple(row.vector)
+            )
+            changed += 1
+        return changed
 
 
 # ---------------------------------------------------------------- nutrition

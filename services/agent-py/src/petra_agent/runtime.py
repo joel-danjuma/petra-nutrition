@@ -6,6 +6,7 @@ from fastapi import Request
 
 from petra_agent.clients import Clients
 from petra_agent.contract import Embeddings
+from petra_agent.ports import Embedder
 from petra_agent.settings import Settings
 
 
@@ -16,6 +17,12 @@ class Runtime:
     # time.monotonic() when the lifespan started.
     started: float
     embeddings: Embeddings
+    embedder: Embedder | None = None
+
+    @property
+    def ready_embedder(self) -> Embedder | None:
+        """The embedder once its model has loaded; until then, retrieval runs without vectors."""
+        return self.embedder if self.embeddings is Embeddings.ready else None
 
 
 def runtime(request: Request) -> Runtime:

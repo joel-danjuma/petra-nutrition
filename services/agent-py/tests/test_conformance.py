@@ -17,6 +17,7 @@ import pytest
 from jsonschema import Draft7Validator
 from pydantic import BaseModel
 
+from fakes import FakeRecipeStore, StoredRecipe, ingredients
 from harness import AUTHED, app_with, serve
 from petra_agent import contract
 
@@ -126,7 +127,11 @@ ROUTES = [
 ]
 
 # Move a path here when its handler lands; its response is then held to the schema.
-IMPLEMENTED = {"/health"}
+IMPLEMENTED = {"/health", "/v1/recipes/retrieve"}
+
+# What the implemented routes read, so each answers with something to check:
+# a recipe the retrieve fixture finds, with its nullable fields null.
+STORE = FakeRecipeStore([StoredRecipe("r1", "Rice and peas", ingredients("rice", "peas"))])
 
 WITH_BODY = [r for r in ROUTES if r.request is not None]
 
@@ -183,7 +188,7 @@ def test_the_table_covers_every_route_the_app_serves() -> None:
 
 @pytest.mark.parametrize("route", [r for r in ROUTES if r.path in IMPLEMENTED], ids=ids)
 async def test_implemented_routes_answer_in_their_contract_shape(route: Route) -> None:
-    async with serve(app_with()) as agent:
+    async with serve(app_with(store=STORE)) as agent:
         response = await agent.request(route.method, route.path, json=route.body, headers=AUTHED)
 
     assert response.is_success, response.text
@@ -196,6 +201,8 @@ async def test_implemented_routes_answer_in_their_contract_shape(route: Route) -
         assert payload["success"] is True
         payload = payload["data"]
     assert violations(route.response, payload) == []
+    # An empty answer would satisfy the schema without exercising it.
+    assert payload != {"recipes": []}
 
 
 @pytest.mark.parametrize("route", [r for r in ROUTES if r.path not in IMPLEMENTED], ids=ids)

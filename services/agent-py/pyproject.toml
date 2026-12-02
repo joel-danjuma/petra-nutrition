@@ -14,9 +14,31 @@ dependencies = [
     "pydantic>=2",
     "pydantic-settings>=2.16.2",
     "redis>=8.1.0",
+    "sentence-transformers>=3.0",
     "structlog>=26.1.0",
     "tenacity>=9.2.1",
+    "torch>=2.4; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+    # PyTorch stopped publishing Intel-Mac wheels after 2.2.2, which was built
+    # against NumPy 1, and transformers 5 disables any torch below 2.6. Without
+    # these three, an Intel Mac cannot install or cannot load the model.
+    "torch==2.2.2; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+    "numpy<2; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+    "transformers<5; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+    "psycopg[binary,pool]>=3.2",
 ]
+
+[project.scripts]
+petra-agent = "petra_agent.cli:main"
+
+# CPU-only torch on Linux. PyPI's Linux wheel bundles CUDA (gigabytes) that
+# neither CI nor the container uses; MiniLM runs on CPU.
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
 
 [build-system]
 requires = ["uv_build>=0.11.23,<0.12.0"]
@@ -26,6 +48,7 @@ build-backend = "uv_build"
 dev = [
     "asyncpg-stubs>=0.32.0",
     "datamodel-code-generator>=0.87.0",
+    "hypothesis>=6.170.17",
     "jsonschema>=4.26.0",
     "mypy>=2.4.1",
     "pytest>=9.2.0",
@@ -60,3 +83,5 @@ warn_required_dynamic_aliases = true
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+addopts = ["--strict-markers"]
+markers = ["integration: needs a real Postgres; see tests/pg.py"]
