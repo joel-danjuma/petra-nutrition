@@ -13,7 +13,7 @@ import structlog
 from fastapi import FastAPI
 from pydantic import SecretStr
 
-from fakes import FakeEmbedder
+from fakes import FakeEmbedder, FakeRecipeStore
 from petra_agent.app import create_app
 from petra_agent.clients import Clients
 from petra_agent.settings import Settings
@@ -61,11 +61,16 @@ def no_network(request: httpx.Request) -> httpx.Response:
     raise AssertionError(f"unit tests make no network calls: {request.method} {request.url.host}")
 
 
-def clients_with(database: FakeDatabase) -> Any:
+def clients_with(database: FakeDatabase, store: FakeRecipeStore | None = None) -> Any:
     @asynccontextmanager
     async def open_clients(_: Settings) -> AsyncIterator[Clients]:
         async with httpx.AsyncClient(transport=httpx.MockTransport(no_network)) as http:
-            yield Clients(http=http, database=database, redis=None)
+            yield Clients(
+                http=http,
+                database=database,
+                redis=None,
+                retriever=FakeRecipeStore() if store is None else store,
+            )
 
     return open_clients
 
@@ -74,11 +79,12 @@ def app_with(
     *,
     database: FakeDatabase | None = None,
     embedder: FakeEmbedder | None = None,
+    store: FakeRecipeStore | None = None,
     **overrides: Any,
 ) -> FastAPI:
     return create_app(
         settings(**overrides),
-        open_clients=clients_with(database or FakeDatabase()),
+        open_clients=clients_with(database or FakeDatabase(), store),
         embedder=embedder,
     )
 

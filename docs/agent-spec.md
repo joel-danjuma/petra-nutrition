@@ -843,8 +843,8 @@ sources:
    adds the gluten list.
 
 Because step 2 is a substring test, `peanut` contains `nut`, so a peanut
-allergy also blocks all tree nuts. Likewise `eggplant` contains `egg` and
-`avocado` contains `cod`. This errs toward over-blocking **(KI-11)**.
+allergy also blocks all tree nuts. Likewise `eggplant` contains `egg`. This
+errs toward over-blocking **(KI-11)**.
 
 `ALLERGEN_TERMS` (`retrieval/terms.ts:42-75`), verbatim:
 
@@ -1196,8 +1196,7 @@ can't confirm.
 - **KI-11 — Substring expansion over-blocks.** In `expandAllergen`
   (`terms.ts:137,142`):
   - "peanut" pulls in every tree nut;
-  - "eggplant" pulls in egg;
-  - "avocado" pulls in all fish via `cod`.
+  - "eggplant" pulls in egg.
 
   Separately, token matching blocks plant milks, peanut butter, cocoa butter,
   butter beans and cream of tartar for dairy-free and vegan users, because of

@@ -50,6 +50,7 @@ def create_app(
                 clients=clients,
                 started=time.monotonic(),
                 embeddings=Embeddings.unavailable if embedder is None else Embeddings.loading,
+                embedder=embedder,
             )
             app.state.runtime = current
             warming = None if embedder is None else asyncio.create_task(_warm_up(embedder, current))

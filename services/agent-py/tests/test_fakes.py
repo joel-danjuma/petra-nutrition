@@ -15,7 +15,13 @@ from fakes import (
     StoredRecipe,
     ingredients,
 )
-from petra_agent.ports import CandidateFilter, ChatMessage, LookupFailed, RateLimited
+from petra_agent.ports import (
+    CandidateFilter,
+    ChatMessage,
+    EmbeddingRow,
+    LookupFailed,
+    RateLimited,
+)
 
 HI = [ChatMessage("user", "hi")]
 
@@ -118,9 +124,10 @@ async def test_semantic_candidates_rank_by_similarity_for_the_asked_model_only()
             StoredRecipe("cake", "Lemon cake", ingredients("lemon")),
         ]
     )
-    for doc in await store.documents(["curry", "cake"]):
-        [vector] = await embedder.embed([doc.title])
-        await store.write_vector(doc.id, vector, embedder.model_id)
+    docs = await store.documents(["curry", "cake"])
+    vectors = await embedder.embed([doc.title for doc in docs])
+    rows = [EmbeddingRow(d.id, "hash", tuple(v)) for d, v in zip(docs, vectors, strict=True)]
+    assert await store.upsert(embedder.model_id, rows) == 2
     [query] = await embedder.embed(["spicy chickpea curry"])
     where = CandidateFilter(owner_id=None, blocked_terms=frozenset())
 

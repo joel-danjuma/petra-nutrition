@@ -101,7 +101,6 @@ CHAT = {"messages": [{"role": "user", "content": "hi"}], "user": {"id": "u1"}}
 ROUTES = [
     ("/v1/chat", CHAT),
     ("/v1/chat/stream", CHAT),
-    ("/v1/recipes/retrieve", {}),
     ("/v1/recipes/enrich", {"title": "Soup", "servings": 2, "ingredients": [], "instructions": []}),
     ("/v1/vision/pantry-items", {"image": "aGk="}),
     ("/v1/vision/receipt", {"image": "aGk="}),
@@ -116,6 +115,15 @@ async def test_every_api_path_exists_behind_auth(path: str, body: dict[str, Any]
 
     assert response.status_code == 501
     assert response.json()["error"]["code"] == "NOT_IMPLEMENTED"
+
+
+async def test_retrieve_exists_behind_auth() -> None:
+    async with serve(app_with()) as agent:
+        refused = await agent.post("/v1/recipes/retrieve", json={})
+        answered = await agent.post("/v1/recipes/retrieve", json={}, headers=AUTHED)
+
+    assert refused.status_code == 401
+    assert answered.json() == {"success": True, "data": {"recipes": []}}
 
 
 async def test_index_rebuild_accepts_an_empty_body() -> None:

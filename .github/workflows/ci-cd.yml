@@ -177,12 +177,30 @@ jobs:
           agent-py:
             - 'services/agent-py/**'
             - 'packages/agent-contract/**'
+            # The Postgres tests apply these, and read the agent schema they create.
+            - 'services/api/prisma/migrations/**'
 
   agent-py:
     name: Python agent
     runs-on: ubuntu-latest
     needs: changes
     if: needs.changes.outputs.agent-py == 'true'
+
+    # For the integration tests (pytest -m integration): each creates its own
+    # database, applies every API migration, and runs the indexer and the
+    # hybrid retrieval query as petra_agent_ro.
+    services:
+      postgres:
+        image: pgvector/pgvector:pg15
+        env:
+          POSTGRES_PASSWORD: postgres
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
 
     defaults:
       run:
@@ -211,8 +229,19 @@ jobs:
     - name: Type check
       run: uv run mypy src tests
 
-    - name: Run tests
-      run: uv run pytest
+    # The real-model test stays opt-in (PETRA_MODEL_TESTS=1): it downloads
+    # ~90 MB from Hugging Face, and the adapter's own logic is covered without it.
+    - name: Unit tests
+      run: uv run pytest -m "not integration"
+
+    # Against the Postgres service above. PETRA_REQUIRE_POSTGRES turns a
+    # missing database into a failure, so this step can never pass by
+    # skipping everything.
+    - name: Integration tests (Postgres)
+      run: uv run pytest -m integration
+      env:
+        PETRA_TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/postgres
+        PETRA_REQUIRE_POSTGRES: '1'
 
     # contract.schema.json and contract.py are generated from the zod contract,
     # so a contract change that was never regenerated fails here rather than as
