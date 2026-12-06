@@ -59,3 +59,59 @@ runs `retrieval.RecipeRetrieval`, docs/agent-spec.md §5:
 Needs `pg_trgm` and `vector` (the API's migrations install both), and
 pgvector 0.8 or later: the semantic signal sets `hnsw.iterative_scan` so that
 blocked neighbours do not cost it results.
+
+## Chat
+
+`POST /v1/chat` runs one turn as a LangGraph graph of plain functions over the
+ports (`chat/`): `retrieve -> build_context -> generate -> post_check`.
+docs/adr/ADR-003-chat-graph-langgraph.md says why LangGraph, and what stays
+framework-free.
+
+- **Tools** (`chat/tools.py`): `search_recipes` (the retrieval above, with the
+  cook's allergies and diets) and `get_pantry` (from the request context). The
+  graph calls them itself for now.
+- **Prompts** live in `src/petra_agent/prompts/<name>/v<N>.md`, with `id` and
+  `version` front matter that must match the path. The version in use is
+  pinned in `config/prompts.toml`, so a new file changes nothing until its pin
+  moves.
+- **Model routing** (role to tier, temperature, tokens, reasoning, JSON mode,
+  rate-limit fallback) is `config/model_routing.toml`, validated at import.
+  `GROQ_MODEL_FAST` and `GROQ_MODEL_SMART` still choose the model for each tier.
+- **Logging:** every response logs `prompt_id`, `prompt_version` and
+  `model_id`, never message text or profile data. LangSmith tracing is refused
+  at startup, because it would ship prompts to a third party.
+- **Streaming:** `POST /v1/chat/stream` sends the contract's `StreamEvent`
+  frames over SSE: `node`, sanitised `chunk`s, then `done` or `error`, with a
+  `: ping` every 15 s. The text is sanitised with `chat/markdown.py`, a port
+  of spec §8 with three gaps closed that property tests found. A client that
+  disconnects cancels the model call at once, which closes the upstream
+  connection, and the cancellation is logged. Nothing is retried once a token
+  has been sent.
+
+## Enrichment, meal plans, nutrition and vision
+
+Every model answer that is data, not prose, goes through `structured.py`: it
+is parsed, validated by a Pydantic model and any domain checks, and sent back
+to the model **once** with the specific problems if it fails. A second
+failure is a 503; nothing unvalidated is returned. Each response logs its
+`prompt_id`, `prompt_version` and `model_id`.
+
+- `POST /v1/recipes/enrich` (`enrich.py`, spec §3.5): times, difficulty, a
+  safety note, a zero-waste note and up to three **cooking tips** tied to
+  real steps. The model's macros are replaced by computed ones unless an
+  ingredient could not be resolved.
+- **Nutrition analysis** (`nutrition/`, spec §4.7): grams from
+  `food_measures.py` (a port of `@petra/food-measures`, checked against the
+  TypeScript on 2,371 inputs), staples from a local USDA table, then FoodData
+  Central (`FDC_API_KEY`) and Open Food Facts, cached (a day for a hit, an
+  hour for a miss). A lookup that could not be made is never cached as "no
+  such food".
+- `POST /v1/meal-plans/generate` (`meal_plan.py`, new in the contract): days
+  × slots, library recipes offered by id, and every meal checked in code
+  against the cook's allergies and diet before the plan leaves.
+- `POST /v1/vision/pantry-items` and `/v1/vision/receipt` (`vision.py`,
+  `adapters/gemini.py`, spec §3.6–3.7): Gemini through the `google-genai`
+  SDK, the image type sniffed from its bytes, JSON output against a schema.
+  `GEMINI_VISION_MODEL` defaults to `gemini-3.5-flash-lite` (stable, image
+  input, the lowest-cost current model); `GEMINI_TIMEOUT_SECONDS` to 30.
+  Without `GEMINI_API_KEY` both routes answer 503.

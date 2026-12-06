@@ -165,8 +165,8 @@ async def test_the_fake_fuses_and_hydrates_the_same_way() -> None:
             StoredRecipe("nutty", "Nut roast", ingredients("chickpeas")),
         ]
     )
-    store.embeddings["salad"] = StoredEmbedding("m", "h", VECTOR)
-    store.embeddings["curry"] = StoredEmbedding("m", "h", tuple([0.6, 0.8] + [0.0] * 382))
+    store.embed("salad", StoredEmbedding("m", "h", VECTOR))
+    store.embed("curry", StoredEmbedding("m", "h", tuple([0.6, 0.8] + [0.0] * 382)))
     where = CandidateFilter(owner_id=None, blocked_terms=frozenset({"nut"}))
 
     hits = await store.retrieve(

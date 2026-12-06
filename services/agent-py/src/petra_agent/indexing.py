@@ -103,20 +103,20 @@ def content_hash(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-Staleness = Literal["new", "model", "changed"]
+Staleness = Literal["new", "changed"]
 
 
-def staleness(stored: IndexedState | None, model_id: str, digest: str) -> Staleness | None:
+def staleness(stored: IndexedState | None, digest: str) -> Staleness | None:
     """Why this recipe must be embedded, or None when its row is current.
 
-    There is deliberately no "force": the model id pins the weights, and a row
-    whose model and text both match is, by definition, what the model would
-    write again. To rebuild everything, change the model id or the text spec.
+    ``stored`` is the recipe's row for the model being indexed; rows for other
+    models are not this run's business. There is deliberately no "force": the
+    model id pins the weights, and a row whose text matches is, by definition,
+    what the model would write again. To rebuild everything, index under a new
+    model id or change the text spec.
     """
     if stored is None:
         return "new"
-    if stored.model_id != model_id:
-        return "model"
     if stored.content_hash != digest:
         return "changed"
     return None
@@ -167,8 +167,13 @@ async def build_index(
     batch_size: int = 64,
     dry_run: bool = False,
     on_batch: Callable[[IndexReport], None] | None = None,
+    model_id: str | None = None,
 ) -> IndexReport:
     """Embed every stale recipe; touch nothing else.
+
+    Rows are written under ``model_id``, the embedder's own by default. Pass
+    another to index a variant of the text (a different ``spec``) beside the
+    live rows: each model id has its own row per recipe.
 
     ``dry_run`` scans and counts what would be embedded without asking the
     model or writing, so it never loads the model either.
@@ -181,7 +186,7 @@ async def build_index(
             f"agent.recipe_embedding holds {EMBEDDING_DIMS}"
         )
 
-    model_id = embedder.model_id
+    key = model_id or embedder.model_id
     report = IndexReport()
     pending: list[_Pending] = []
 
@@ -192,7 +197,7 @@ async def build_index(
             EmbeddingRow(p.recipe_id, p.digest, tuple(v))
             for p, v in zip(batch, vectors, strict=True)
         ]
-        report.written += await index.upsert(model_id, rows)
+        report.written += await index.upsert(key, rows)
         report.embedded += len(batch)
         report.batches += 1
         log.info(
@@ -207,12 +212,12 @@ async def build_index(
 
     after: str | None = None
     while True:
-        page = await index.scan(after, page_size)
+        page = await index.scan(key, after, page_size)
         for entry in page:
             report.scanned += 1
             text = embedding_text(entry.document, spec)
             digest = content_hash(text)
-            reason = staleness(entry.stored, model_id, digest)
+            reason = staleness(entry.stored, digest)
             if reason is None:
                 continue
             report.stale[reason] = report.stale.get(reason, 0) + 1

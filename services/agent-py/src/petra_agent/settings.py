@@ -49,6 +49,13 @@ class Settings(BaseSettings):
     gemini_api_key: SecretStr | None = Field(
         default=None, validation_alias=AliasChoices("GEMINI_API_KEY", "GOOGLE_AI_API_KEY")
     )
+    # Pinned, not a -latest alias. Check Google's model list before changing it.
+    gemini_vision_model: str = Field(
+        default="gemini-3.5-flash-lite", validation_alias="GEMINI_VISION_MODEL"
+    )
+    gemini_timeout_seconds: float = Field(
+        default=30.0, gt=0, validation_alias="GEMINI_TIMEOUT_SECONDS"
+    )
     groq_model_fast: str = Field(default="openai/gpt-oss-20b", validation_alias="GROQ_MODEL_FAST")
     groq_model_smart: str = Field(
         default="openai/gpt-oss-120b", validation_alias="GROQ_MODEL_SMART"
@@ -108,6 +115,8 @@ class Settings(BaseSettings):
                 "REDIS_URL is unset: graph state and lookups use in-process memory, which "
                 "does not survive a restart and is not shared between replicas"
             )
+        if self.gemini_api_key is None:
+            found.append("GEMINI_API_KEY is unset: the pantry photo and receipt scans answer 503")
         if self.fdc_api_key is None:
             found.append("FDC_API_KEY is unset: nutrition lookups fall back to Open Food Facts")
         if self.auth_disabled:

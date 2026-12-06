@@ -363,7 +363,7 @@ async def _search_both(
             fake.recipes.append(stored)
             if recipe.embedded:
                 await embed(admin, rid, vector)
-                fake.embeddings[rid] = StoredEmbedding("test-model", "h", vector)
+                fake.embed(rid, StoredEmbedding("test-model", "h", vector))
     finally:
         await admin.close()
 

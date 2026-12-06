@@ -16,7 +16,7 @@ dependencies = [
     "redis>=8.1.0",
     "sentence-transformers>=3.0",
     "structlog>=26.1.0",
-    "tenacity>=9.2.1",
+    "tenacity>=9.1",
     "torch>=2.4; sys_platform != 'darwin' or platform_machine != 'x86_64'",
     # PyTorch stopped publishing Intel-Mac wheels after 2.2.2, which was built
     # against NumPy 1, and transformers 5 disables any torch below 2.6. Without
@@ -25,6 +25,8 @@ dependencies = [
     "numpy<2; sys_platform == 'darwin' and platform_machine == 'x86_64'",
     "transformers<5; sys_platform == 'darwin' and platform_machine == 'x86_64'",
     "psycopg[binary,pool]>=3.2",
+    "langgraph>=0.6",
+    "google-genai>=3.6,<4",
 ]
 
 [project.scripts]

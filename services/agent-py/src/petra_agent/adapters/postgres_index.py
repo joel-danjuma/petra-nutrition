@@ -28,26 +28,32 @@ _COLUMNS = """
 _FIRST_PAGE = f"""
     SELECT {_COLUMNS}
     FROM agent.recipe_document_v d
-    LEFT JOIN agent.recipe_embedding e ON e.recipe_id = d.id
+    LEFT JOIN agent.recipe_embedding e ON e.recipe_id = d.id AND e.model_id = $1
     ORDER BY d.id
-    LIMIT $1
+    LIMIT $2
 """
 
 _NEXT_PAGE = f"""
     SELECT {_COLUMNS}
     FROM agent.recipe_document_v d
-    LEFT JOIN agent.recipe_embedding e ON e.recipe_id = d.id
-    WHERE d.id > $1
+    LEFT JOIN agent.recipe_embedding e ON e.recipe_id = d.id AND e.model_id = $1
+    WHERE d.id > $2
     ORDER BY d.id
-    LIMIT $2
+    LIMIT $3
 """
 
-_DOCUMENTS = f"""
-    SELECT {_COLUMNS}
+_DOCUMENTS = """
+    SELECT d.id, d.title, d.description, d.cuisine, d.dietary_tags,
+           d.ingredient_names, d.instructions, NULL AS model_id, NULL AS content_hash
     FROM agent.recipe_document_v d
-    LEFT JOIN agent.recipe_embedding e ON e.recipe_id = d.id
     WHERE d.id = ANY($1::text[])
     ORDER BY d.id
+"""
+
+_COVERAGE = """
+    SELECT count(e.recipe_id) AS embedded, count(*) AS recipes
+    FROM agent.recipe_document_v d
+    LEFT JOIN agent.recipe_embedding e ON e.recipe_id = d.id AND e.model_id = $1
 """
 
 # The join drops rows for recipes deleted since the scan, which would otherwise
@@ -59,12 +65,11 @@ _UPSERT = """
     SELECT u.recipe_id, $1, u.content_hash, u.embedding::vector
     FROM unnest($2::text[], $3::text[], $4::text[]) AS u(recipe_id, content_hash, embedding)
     JOIN agent.recipe_search_v v ON v.id = u.recipe_id
-    ON CONFLICT (recipe_id) DO UPDATE
-    SET model_id = EXCLUDED.model_id,
-        content_hash = EXCLUDED.content_hash,
+    ON CONFLICT (recipe_id, model_id) DO UPDATE
+    SET content_hash = EXCLUDED.content_hash,
         embedding = EXCLUDED.embedding,
         updated_at = now()
-    WHERE (e.model_id, e.content_hash) IS DISTINCT FROM (EXCLUDED.model_id, EXCLUDED.content_hash)
+    WHERE e.content_hash IS DISTINCT FROM EXCLUDED.content_hash
     RETURNING e.recipe_id
 """
 
@@ -100,13 +105,19 @@ class PostgresEmbeddingIndex(EmbeddingIndex):
         rows = await self._pool.fetch(_DOCUMENTS, list(ids))
         return [_entry(row).document for row in rows]
 
-    async def scan(self, after: str | None, limit: int) -> list[IndexEntry]:
+    async def scan(self, model_id: str, after: str | None, limit: int) -> list[IndexEntry]:
         rows = (
-            await self._pool.fetch(_FIRST_PAGE, limit)
+            await self._pool.fetch(_FIRST_PAGE, model_id, limit)
             if after is None
-            else await self._pool.fetch(_NEXT_PAGE, after, limit)
+            else await self._pool.fetch(_NEXT_PAGE, model_id, after, limit)
         )
         return [_entry(row) for row in rows]
+
+    async def coverage(self, model_id: str) -> tuple[int, int]:
+        row = await self._pool.fetchrow(_COVERAGE, model_id)
+        if row is None:
+            raise RuntimeError("the coverage aggregate returned no row")
+        return row["embedded"], row["recipes"]
 
     async def upsert(self, model_id: str, rows: Sequence[EmbeddingRow]) -> int:
         if not rows:

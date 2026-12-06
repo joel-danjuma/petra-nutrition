@@ -148,16 +148,35 @@ async def test_a_field_the_spec_does_not_use_never_triggers_work() -> None:
     assert embedder.calls == []
 
 
-async def test_a_new_model_re_embeds_everything() -> None:
+async def test_a_new_model_is_indexed_beside_the_old_one() -> None:
     store = FakeRecipeStore(corpus(4))
     await build_index(store, FakeEmbedder(model_id="old"), SPEC)
+    old_rows = {k: v for k, v in store.embeddings.items() if k[1] == "old"}
 
     newer = FakeEmbedder(model_id="new")
     report = await build_index(store, newer, SPEC)
 
-    assert report.stale == {"model": 4}
-    assert {e.model_id for e in store.embeddings.values()} == {"new"}
+    assert report.stale == {"new": 4}
+    assert {k[1] for k in store.embeddings} == {"old", "new"}
+    assert {k: v for k, v in store.embeddings.items() if k[1] == "old"} == old_rows
     assert (await build_index(store, newer, SPEC)).to_embed == 0
+
+
+async def test_a_text_variant_is_indexed_under_its_own_id_without_touching_the_live_rows() -> None:
+    store = FakeRecipeStore(corpus(3))
+    embedder = FakeEmbedder(model_id="mini")
+    await build_index(store, embedder, SPEC)
+    live = dict(store.embeddings)
+
+    variant = EmbeddingTextSpec(fields=frozenset({"title"}))
+    report = await build_index(store, embedder, variant, model_id="mini#title")
+
+    assert report.stale == {"new": 3}
+    assert {k: v for k, v in store.embeddings.items() if k[1] == "mini"} == live
+    assert {k[1] for k in store.embeddings} == {"mini", "mini#title"}
+    # Each id keeps its own text: rerunning either is a no-op.
+    assert (await build_index(store, embedder, SPEC)).to_embed == 0
+    assert (await build_index(store, embedder, variant, model_id="mini#title")).to_embed == 0
 
 
 async def test_changing_the_spec_re_embeds_only_what_it_changes() -> None:
@@ -265,4 +284,5 @@ async def test_a_recipe_deleted_mid_run_is_skipped_not_fatal() -> None:
     report = await build_index(store, DeletesDuringEmbed(), SPEC)
 
     assert (report.embedded, report.written) == (3, 2)
-    assert "r00" not in store.embeddings
+    assert ("r00", "fake-minilm") not in store.embeddings
+    assert ("r01", "fake-minilm") in store.embeddings

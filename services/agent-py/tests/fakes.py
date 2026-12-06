@@ -160,9 +160,18 @@ class FakeVisionModel(VisionModel):
         self._model_id = model_id
         self._script = _Script("FakeVisionModel", replies)
         self.calls: list[tuple[VisionTask, Image, str]] = []
+        self.schemas: list[Mapping[str, object] | None] = []
 
-    async def read(self, task: VisionTask, image: Image, prompt: str) -> Completion:
+    async def read(
+        self,
+        task: VisionTask,
+        image: Image,
+        prompt: str,
+        *,
+        schema: Mapping[str, object] | None = None,
+    ) -> Completion:
         self.calls.append((task, image, prompt))
+        self.schemas.append(schema)
         await asyncio.sleep(0)
         return Completion("".join(_deltas(self._script.next())), self._model_id)
 
@@ -267,8 +276,8 @@ class FakeRecipeStore(RecipeLibrary, Retriever, EmbeddingIndex):
     lexical: bool = True
     vectors: bool = True
     fail: set[str] = field(default_factory=set)
-    # One row per recipe, as in agent.recipe_embedding.
-    embeddings: dict[str, StoredEmbedding] = field(default_factory=dict)
+    # One row per recipe and model, as in agent.recipe_embedding.
+    embeddings: dict[tuple[str, str], StoredEmbedding] = field(default_factory=dict)
     filters: list[CandidateFilter] = field(default_factory=list)
     # Every upsert call, rows included, so a test can assert that none happened.
     upserts: list[list[EmbeddingRow]] = field(default_factory=list)
@@ -348,8 +357,8 @@ class FakeRecipeStore(RecipeLibrary, Retriever, EmbeddingIndex):
             raise RuntimeError("type vector does not exist")
         scored: list[tuple[float, StoredRecipe]] = []
         for recipe in self._eligible(where):
-            stored = self.embeddings.get(recipe.id)
-            if stored is not None and stored.model_id == model:
+            stored = self.embeddings.get((recipe.id, model))
+            if stored is not None:
                 score = sum(a * b for a, b in zip(stored.vector, vector, strict=True))
                 scored.append((score, recipe))
         return self._ranked(scored, limit)
@@ -435,7 +444,11 @@ class FakeRecipeStore(RecipeLibrary, Retriever, EmbeddingIndex):
         self._check("documents")
         return [self._document(r) for r in map(self._get, ids) if r is not None]
 
-    async def scan(self, after: str | None, limit: int) -> list[IndexEntry]:
+    def embed(self, recipe_id: str, stored: StoredEmbedding) -> None:
+        """Store a row directly, as a test's setup."""
+        self.embeddings[(recipe_id, stored.model_id)] = stored
+
+    async def scan(self, model_id: str, after: str | None, limit: int) -> list[IndexEntry]:
         self._check("scan")
         ordered = sorted(self.recipes, key=lambda r: r.id)
         page = [r for r in ordered if after is None or r.id > after][:limit]
@@ -443,11 +456,15 @@ class FakeRecipeStore(RecipeLibrary, Retriever, EmbeddingIndex):
             IndexEntry(
                 self._document(r),
                 None
-                if (e := self.embeddings.get(r.id)) is None
+                if (e := self.embeddings.get((r.id, model_id))) is None
                 else IndexedState(e.model_id, e.content_hash),
             )
             for r in page
         ]
+
+    async def coverage(self, model_id: str) -> tuple[int, int]:
+        embedded = sum((r.id, model_id) in self.embeddings for r in self.recipes)
+        return embedded, len(self.recipes)
 
     async def upsert(self, model_id: str, rows: Sequence[EmbeddingRow]) -> int:
         self._check("upsert")
@@ -456,13 +473,10 @@ class FakeRecipeStore(RecipeLibrary, Retriever, EmbeddingIndex):
         for row in rows:
             if self._get(row.recipe_id) is None:
                 continue
-            current = self.embeddings.get(row.recipe_id)
-            if current is not None and (current.model_id, current.content_hash) == (
-                model_id,
-                row.content_hash,
-            ):
+            current = self.embeddings.get((row.recipe_id, model_id))
+            if current is not None and current.content_hash == row.content_hash:
                 continue
-            self.embeddings[row.recipe_id] = StoredEmbedding(
+            self.embeddings[(row.recipe_id, model_id)] = StoredEmbedding(
                 model_id, row.content_hash, tuple(row.vector)
             )
             changed += 1
@@ -557,3 +571,127 @@ class RecordingSink(TurnSink):
     @property
     def text(self) -> str:
         return "".join(str(e[1]) for e in self.events if e[0] == "chunk")
+
+
+# ---------------------------------------------------------------- chat
+
+
+class FakeLLM(ModelProvider):
+    """Every role, one scripted model: replies in order, then ``default`` if one is set.
+
+    Records each call's role and messages, so a test can assert what the
+    model was asked as well as what it said.
+    """
+
+    def __init__(
+        self,
+        *replies: Reply,
+        default: str | None = None,
+        model_id: str = "fake-llm",
+        tokens_per_call: int | None = 42,
+        hang_after: int | None = None,
+        by_role: Mapping[ModelRole, str] | None = None,
+    ) -> None:
+        self._script = _Script("FakeLLM", replies)
+        # A standing answer per role, used once the scripted replies run out.
+        self.by_role = dict(by_role or {})
+        # Streaming only: after this many deltas, wait forever, as a slow
+        # upstream would. ``streamed`` and ``cancelled`` say what happened.
+        self.hang_after = hang_after
+        self.streamed: list[str] = []
+        self.cancelled = False
+        self._default = default
+        self.model_id = model_id
+        self.tokens_per_call = tokens_per_call
+        self.calls: list[tuple[ModelRole, list[ChatMessage]]] = []
+        self.overrides: list[str] = []
+
+    def model_for(self, role: ModelRole, *, model: str | None = None) -> ChatModel:
+        if model is not None:
+            self.overrides.append(model)
+        return _FakeLLMModel(self, role)
+
+    def next(self, role: ModelRole | None = None) -> str:
+        if not self._script._replies and role is not None and role in self.by_role:
+            return self.by_role[role]
+        if self._default is not None and not self._script._replies:
+            return self._default
+        reply = self._script.next()
+        return reply if isinstance(reply, str) else "".join(reply)
+
+    @property
+    def last_prompt(self) -> str:
+        """The system prompt of the most recent call."""
+        return self.calls[-1][1][0].content
+
+
+class _FakeLLMModel(ChatModel):
+    def __init__(self, llm: FakeLLM, role: ModelRole) -> None:
+        self._llm = llm
+        self._role = role
+
+    @property
+    def role(self) -> ModelRole:
+        return self._role
+
+    @property
+    def model_id(self) -> str:
+        return self._llm.model_id
+
+    async def complete(self, messages: Sequence[ChatMessage]) -> Completion:
+        self._llm.calls.append((self._role, list(messages)))
+        await asyncio.sleep(0)
+        return Completion(self._llm.next(self._role), self._llm.model_id, self._llm.tokens_per_call)
+
+    async def stream(
+        self, messages: Sequence[ChatMessage], on_delta: Callable[[str], None]
+    ) -> Completion:
+        completion = await self.complete(messages)
+        try:
+            for delta in _deltas(completion.text):
+                if (
+                    self._llm.hang_after is not None
+                    and len(self._llm.streamed) >= self._llm.hang_after
+                ):
+                    await asyncio.Event().wait()
+                self._llm.streamed.append(delta)
+                on_delta(delta)
+                await asyncio.sleep(0)
+        except asyncio.CancelledError:
+            self._llm.cancelled = True
+            raise
+        return completion
+
+
+def hydrated(
+    recipe_id: str,
+    title: str,
+    *ingredient_names: str,
+    cuisine: str | None = None,
+    total_time: int = 20,
+) -> HydratedRecipe:
+    return HydratedRecipe(
+        recipe_id, title, None, cuisine, total_time, 2, (), tuple(ingredient_names)
+    )
+
+
+class FakeRetriever(Retriever):
+    """Returns the recipes it was given, in order, whatever it is asked; records each query.
+
+    It does not filter: a test that needs allergen filtering uses
+    FakeRecipeStore, or Postgres. Set ``fail`` to make it raise.
+    """
+
+    def __init__(self, *recipes: HydratedRecipe) -> None:
+        self.recipes = list(recipes)
+        self.queries: list[HybridQuery] = []
+        self.fail: BaseException | None = None
+
+    async def retrieve(self, query: HybridQuery) -> list[FusedCandidate]:
+        self.queries.append(query)
+        if self.fail is not None:
+            raise self.fail
+        return [
+            FusedCandidate(recipe, 1.0 / (RRF_K + rank), pantry_rank=rank)
+            for rank, recipe in enumerate(self.recipes[: query.limit], start=1)
+        ]

@@ -13,17 +13,16 @@ import asyncio
 import json
 import math
 import re
-from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from typing import Literal
 
 import httpx
 from tenacity import AsyncRetrying, RetryCallState, retry_if_exception, stop_after_attempt
 
 from petra_agent.adapters.retry_policy import UpstreamError, backoff_seconds, should_retry
 from petra_agent.log import get_logger
+from petra_agent.model_routing import ROUTING, RoleRoute, Routing, Tier
 from petra_agent.ports import (
     ChatMessage,
     ChatModel,
@@ -39,7 +38,6 @@ UNAVAILABLE = "AI service is currently unavailable"
 DAILY_LIMIT = "Petra has reached today's AI usage limit. It resets at midnight UTC."
 # What the TypeScript agent assumed when Groq named no wait.
 DEFAULT_RETRY_AFTER_S = 2.0
-TOP_P = 0.9
 
 _DAILY = re.compile(r"per day|\bTPD\b|\bRPD\b", re.IGNORECASE)
 _TRY_AGAIN = re.compile(
@@ -50,25 +48,6 @@ _TRY_AGAIN = re.compile(
 log = get_logger(__name__)
 
 Sleep = Callable[[float], Awaitable[None]]
-
-
-@dataclass(frozen=True, slots=True)
-class RoleConfig:
-    smart: bool
-    temperature: float
-    max_tokens: int
-    reasoning_effort: Literal["low", "medium", "high"]
-    json: bool
-
-
-# docs/agent-spec.md §7: the only model-choice policy. The unused `search` row is gone (KI-37).
-ROLES: Mapping[ModelRole, RoleConfig] = {
-    "router": RoleConfig(False, 0.0, 400, "low", True),
-    "compose": RoleConfig(True, 0.4, 3000, "medium", True),
-    "nutrition": RoleConfig(False, 0.0, 600, "low", True),
-    "respond": RoleConfig(False, 0.7, 3000, "low", False),
-    "enrich": RoleConfig(False, 0.3, 2000, "low", True),
-}
 
 
 class _Malformed(Exception):
@@ -140,14 +119,16 @@ class GroqChatModel(ChatModel):
         *,
         role: ModelRole,
         model_id: str,
-        config: RoleConfig,
+        route: RoleRoute,
+        top_p: float,
         settings: Settings,
         http: httpx.AsyncClient,
         sleep: Sleep,
     ) -> None:
         self._role = role
         self._model_id = model_id
-        self._config = config
+        self._route = route
+        self._top_p = top_p
         self._settings = settings
         self._http = http
         self._sleep = sleep
@@ -198,6 +179,13 @@ class GroqChatModel(ChatModel):
                 tokens = _tokens((chunk.get("x_groq") or {}).get("usage")) or tokens
         except (httpx.HTTPError, ValueError, AttributeError) as error:
             raise self._unavailable("stream broke", error) from error
+        except asyncio.CancelledError:
+            # The caller went away. Closing the response below drops the
+            # connection, which is how Groq learns to stop generating.
+            log.info(
+                "groq stream cancelled", role=self._role, model=self._model_id, deltas=len(parts)
+            )
+            raise
         finally:
             await response.aclose()
 
@@ -206,16 +194,16 @@ class GroqChatModel(ChatModel):
         return Completion("".join(parts), self._model_id, tokens)
 
     def _body(self, messages: Sequence[ChatMessage], *, stream: bool) -> dict[str, object]:
-        config = self._config
+        route = self._route
         body: dict[str, object] = {
             "model": self._model_id,
             "messages": [{"role": m.role, "content": m.content} for m in messages],
-            "temperature": config.temperature,
-            "top_p": TOP_P,
-            "max_completion_tokens": config.max_tokens,
-            "reasoning_effort": config.reasoning_effort,
+            "temperature": route.temperature,
+            "top_p": self._top_p,
+            "max_completion_tokens": route.max_tokens,
+            "reasoning_effort": route.reasoning_effort,
         }
-        if config.json:
+        if route.json_mode:
             body["response_format"] = {"type": "json_object"}
         if stream:
             body["stream"] = True
@@ -304,25 +292,99 @@ class GroqChatModel(ChatModel):
         return ProviderUnavailable(UNAVAILABLE)
 
 
+class FallbackChatModel(ChatModel):
+    """Retries once on another model when the first is rate- or usage-limited (§7, KI-36).
+
+    A stream falls back only if the limit came before its first token. Groq
+    refuses before streaming anything, so that is the case today, and the
+    guard keeps it true if a provider ever fails mid-reply.
+    """
+
+    def __init__(self, primary: ChatModel, fallback: ChatModel) -> None:
+        self._primary = primary
+        self._fallback = fallback
+
+    @property
+    def role(self) -> ModelRole:
+        return self._primary.role
+
+    @property
+    def model_id(self) -> str:
+        return self._primary.model_id
+
+    async def complete(self, messages: Sequence[ChatMessage]) -> Completion:
+        try:
+            return await self._primary.complete(messages)
+        except RateLimited:
+            self._log_fallback()
+            return await self._fallback.complete(messages)
+
+    async def stream(
+        self, messages: Sequence[ChatMessage], on_delta: Callable[[str], None]
+    ) -> Completion:
+        sent = False
+
+        def forward(delta: str) -> None:
+            nonlocal sent
+            sent = True
+            on_delta(delta)
+
+        try:
+            return await self._primary.stream(messages, forward)
+        except RateLimited:
+            # Never once a token has gone out: a second model would start the
+            # reply over, and the reader would see its opening twice (KI-36).
+            if sent:
+                raise
+            self._log_fallback()
+            return await self._fallback.stream(messages, on_delta)
+
+    def _log_fallback(self) -> None:
+        log.warning(
+            "rate limited; falling back",
+            role=self.role,
+            model=self._primary.model_id,
+            fallback=self._fallback.model_id,
+        )
+
+
 class GroqModels(ModelProvider):
-    """``model_for(role)``: the one way a node reaches a Groq model."""
+    """``model_for(role)``: the one way a node reaches a Groq model, routed by config."""
 
     def __init__(
-        self, settings: Settings, http: httpx.AsyncClient, *, sleep: Sleep = asyncio.sleep
+        self,
+        settings: Settings,
+        http: httpx.AsyncClient,
+        *,
+        sleep: Sleep = asyncio.sleep,
+        routing: Routing = ROUTING,
     ) -> None:
         self._settings = settings
         self._http = http
         self._sleep = sleep
+        self._routing = routing
 
     def model_for(self, role: ModelRole, *, model: str | None = None) -> ChatModel:
-        config = ROLES[role]
-        default = (
-            self._settings.groq_model_smart if config.smart else self._settings.groq_model_fast
+        route = self._routing.route(role)
+        primary = self._chat(role, model or self._tier(route.tier), route)
+        if model is not None or route.fallback_tier is None:
+            return primary
+        fallback_route = route.model_copy(update={"reasoning_effort": "low"})
+        return FallbackChatModel(
+            primary, self._chat(role, self._tier(route.fallback_tier), fallback_route)
         )
+
+    def _tier(self, tier: Tier) -> str:
+        return (
+            self._settings.groq_model_smart if tier == "smart" else self._settings.groq_model_fast
+        )
+
+    def _chat(self, role: ModelRole, model_id: str, route: RoleRoute) -> GroqChatModel:
         return GroqChatModel(
             role=role,
-            model_id=model or default,
-            config=config,
+            model_id=model_id,
+            route=route,
+            top_p=self._routing.top_p,
             settings=self._settings,
             http=self._http,
             sleep=self._sleep,

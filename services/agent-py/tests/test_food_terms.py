@@ -8,7 +8,7 @@ to the same answers as the TypeScript it replaces.
 import re
 
 import pytest
-from hypothesis import given
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from petra_agent.adapters.pg_retriever import word_pattern
@@ -294,6 +294,8 @@ def _as_python(pattern: str) -> re.Pattern[str]:
     return re.compile(pattern.replace(r"\y", r"\b"), re.IGNORECASE)
 
 
+# No deadline: a correctness property, and a cold first example can be slow.
+@settings(deadline=None)
 @given(
     profile=st.lists(st.sampled_from(ALLERGIES), min_size=1, max_size=3),
     data=st.data(),

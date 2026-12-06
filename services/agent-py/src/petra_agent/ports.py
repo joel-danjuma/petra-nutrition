@@ -42,7 +42,10 @@ class LookupFailed(Exception):
 
 # ---------------------------------------------------------------- models
 
-ModelRole = Literal["router", "compose", "nutrition", "respond", "enrich"]
+# eval_draft is offline only: it writes candidate eval queries, never serves a user.
+ModelRole = Literal[
+    "router", "compose", "nutrition", "respond", "enrich", "meal_plan", "eval_draft"
+]
 ChatRole = Literal["system", "user", "assistant"]
 
 
@@ -114,7 +117,19 @@ class VisionModel(Protocol):
     error object that carries the key (KI-13).
     """
 
-    async def read(self, task: VisionTask, image: Image, prompt: str) -> Completion: ...
+    async def read(
+        self,
+        task: VisionTask,
+        image: Image,
+        prompt: str,
+        *,
+        schema: Mapping[str, object] | None = None,
+    ) -> Completion:
+        """``schema``, a JSON Schema, asks the provider for structured output where it can.
+
+        The caller validates the answer either way: a schema is a request, not a guarantee.
+        """
+        ...
 
 
 # ---------------------------------------------------------------- embeddings
@@ -131,6 +146,19 @@ class Embedder(Protocol):
 
     async def embed(self, texts: Sequence[str]) -> list[list[float]]:
         """One L2-normalised vector of ``dims`` per text, in order."""
+        ...
+
+
+class Reranker(Protocol):
+    """Rescores (query, document) pairs jointly, as a cross-encoder does; slower, finer."""
+
+    @property
+    def model_id(self) -> str: ...
+
+    async def warm_up(self) -> None: ...
+
+    async def score(self, query: str, documents: Sequence[str]) -> list[float]:
+        """One relevance score per document, in order; higher is more relevant."""
         ...
 
 
@@ -359,7 +387,7 @@ class IndexedState:
 @dataclass(frozen=True, slots=True)
 class IndexEntry:
     document: RecipeDocument
-    # None when the recipe has never been embedded.
+    # None when the recipe has never been embedded with the model scanned for.
     stored: IndexedState | None
 
 
@@ -375,18 +403,25 @@ class EmbeddingIndex(Protocol):
 
     async def documents(self, ids: Sequence[str]) -> list[RecipeDocument]: ...
 
-    async def scan(self, after: str | None, limit: int) -> list[IndexEntry]:
+    async def scan(self, model_id: str, after: str | None, limit: int) -> list[IndexEntry]:
         """Up to ``limit`` recipes with ids greater than ``after``, in id order.
+
+        Each with its stored row for ``model_id``, if it has one.
 
         Keyset paging: stable while rows are written behind the cursor, and
         each page is one index range scan however deep into the corpus it is.
         """
         ...
 
-    async def upsert(self, model_id: str, rows: Sequence[EmbeddingRow]) -> int:
-        """Write ``rows`` as one batch; return how many rows changed.
+    async def coverage(self, model_id: str) -> tuple[int, int]:
+        """(recipes with a row for ``model_id``, all recipes)."""
+        ...
 
-        A row whose model and hash already match is left untouched, and a row
+    async def upsert(self, model_id: str, rows: Sequence[EmbeddingRow]) -> int:
+        """Write ``rows`` under ``model_id`` as one batch; return how many rows changed.
+
+        Rows under other model ids are never touched. A row whose hash already
+        matches is left untouched, and a row
         for a recipe deleted since it was scanned is skipped, not an error.
         """
         ...

@@ -20,9 +20,7 @@ def store_of(*recipes: StoredRecipe, embedder: FakeEmbedder | None = None) -> Fa
     if embedder is not None:
         for r in recipes:
             text = " ".join([r.title, *(i.name for i in r.ingredients)])
-            store.embeddings[r.id] = StoredEmbedding(
-                embedder.model_id, "h", tuple(embedder.vector(text))
-            )
+            store.embed(r.id, StoredEmbedding(embedder.model_id, "h", tuple(embedder.vector(text))))
     return store
 
 
@@ -163,7 +161,8 @@ def _stored(index: int, recipe: GeneratedRecipe) -> StoredRecipe:
     )
 
 
-@settings(max_examples=300)
+# No deadline: this is a correctness property, and a busy machine can slow one example.
+@settings(max_examples=300, deadline=None)
 @given(corpus=recipe_sets, profile=profiles, owner=st.sampled_from([None, "u1"]))
 async def test_no_returned_recipe_contains_an_expanded_allergen_term(
     corpus: list[GeneratedRecipe], profile: Profile, owner: str | None

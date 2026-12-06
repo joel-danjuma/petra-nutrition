@@ -98,12 +98,7 @@ async def test_health_needs_no_internal_key() -> None:
 CHAT = {"messages": [{"role": "user", "content": "hi"}], "user": {"id": "u1"}}
 
 # Every path the API's agent-client calls, with the smallest body the contract accepts.
-ROUTES = [
-    ("/v1/chat", CHAT),
-    ("/v1/chat/stream", CHAT),
-    ("/v1/recipes/enrich", {"title": "Soup", "servings": 2, "ingredients": [], "instructions": []}),
-    ("/v1/vision/pantry-items", {"image": "aGk="}),
-    ("/v1/vision/receipt", {"image": "aGk="}),
+ROUTES: list[tuple[str, dict[str, Any]]] = [
     ("/v1/index/rebuild", {}),
 ]
 
@@ -168,7 +163,7 @@ async def test_locally_without_a_key_auth_is_off() -> None:
     async with serve(app_with(internal_api_key=None)) as agent:
         response = await agent.post("/v1/chat", json=CHAT)
 
-    assert response.status_code == 501
+    assert response.status_code == 200
 
 
 async def test_a_refused_key_is_logged_without_the_key() -> None:
@@ -313,7 +308,7 @@ async def test_each_request_is_logged_once_without_its_body_or_headers() -> None
     [line] = [e for e in logs if e["event"] == "request"]
     assert line["method"] == "POST"
     assert line["path"] == "/v1/chat"
-    assert line["status"] == 501
+    assert line["status"] == 200
     assert line["request_id"] == response.headers["x-request-id"]
     assert line["duration_ms"] >= 0
     for secret in ("peanut-allergy-marker", "query-marker", KEY):

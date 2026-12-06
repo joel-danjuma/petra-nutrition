@@ -173,6 +173,13 @@ _PREP = frozenset(
     ]
 )
 
+# Form words are kept by ingredient_words, because they change what you are
+# holding (tinned tomatoes are not fresh ones); naming them lets a caller set
+# the form aside, as the staple lookup does for "ground black pepper".
+FORM_WORDS = frozenset(
+    {"tinned", "canned", "jarred", "dried", "ground", "powder", "flake", "frozen", "smoked"}
+)
+
 # One name per ingredient, whichever side of the Atlantic wrote the recipe.
 _SYNONYMS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("spring onion", ("scallion", "green onion")),
@@ -463,3 +470,16 @@ def pantry_term_sets(pantry: Iterable[str]) -> tuple[tuple[str, ...], ...]:
         if terms:
             out.extend(product(*(spellings(t) for t in terms)))
     return _unique(out)
+
+
+def first_mention(text: str, spellings: Iterable[str]) -> str | None:
+    """The first of ``spellings`` that ``text`` names as a whole word, case-insensitively.
+
+    The in-memory twin of the retrieval SQL's ``~*`` word-boundary match.
+    """
+    words = sorted({s for s in spellings if s}, key=len, reverse=True)
+    if not words:
+        return None
+    pattern = r"\b(" + "|".join(re.escape(w) for w in words) + r")\b"
+    found = re.search(pattern, text, re.IGNORECASE)
+    return None if found is None else found.group(1).lower()

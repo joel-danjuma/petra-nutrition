@@ -13,7 +13,13 @@ import structlog
 from fastapi import FastAPI
 from pydantic import SecretStr
 
-from fakes import FakeEmbedder, FakeRecipeStore
+from fakes import (
+    FakeEmbedder,
+    FakeFoodDatabase,
+    FakeLLM,
+    FakeRecipeStore,
+    FakeVisionModel,
+)
 from petra_agent.app import create_app
 from petra_agent.clients import Clients
 from petra_agent.settings import Settings
@@ -80,11 +86,18 @@ def app_with(
     database: FakeDatabase | None = None,
     embedder: FakeEmbedder | None = None,
     store: FakeRecipeStore | None = None,
+    llm: FakeLLM | None = None,
+    foods: FakeFoodDatabase | None = None,
+    vision: FakeVisionModel | None = None,
     **overrides: Any,
 ) -> FastAPI:
     return create_app(
         settings(**overrides),
         open_clients=clients_with(database or FakeDatabase(), store),
+        # Unit tests never reach a provider or a food database: fakes by default.
+        models=llm if llm is not None else FakeLLM(default="Happy cooking."),
+        foods=foods if foods is not None else FakeFoodDatabase({}),
+        vision=vision if vision is not None else FakeVisionModel(),
         embedder=embedder,
     )
 

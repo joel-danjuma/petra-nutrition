@@ -62,6 +62,8 @@ class RetrievedRecipe:
     total_time: int
     servings: int
     dietary_tags: tuple[str, ...]
+    # Every ingredient, in recipe order, staples included.
+    ingredients: tuple[str, ...]
     matched: tuple[str, ...]
     missing: tuple[str, ...]
     coverage: float
@@ -144,6 +146,7 @@ def _shape(candidate: FusedCandidate, request: RetrievalRequest) -> RetrievedRec
         total_time=recipe.total_time,
         servings=recipe.servings,
         dietary_tags=recipe.dietary_tags,
+        ingredients=recipe.ingredients,
         matched=matched,
         missing=missing,
         coverage=(

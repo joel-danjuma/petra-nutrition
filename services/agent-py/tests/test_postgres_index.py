@@ -54,8 +54,8 @@ async def test_scan_pages_in_id_order_with_ordered_ingredients_and_steps(db: Dat
     await seed(db.admin, "a", "Plain rice", ["rice"])
     await seed(db.admin, "c", "Dal", ["lentils"])
 
-    first = await db.index.scan(None, 2)
-    rest = await db.index.scan(first[-1].document.id, 2)
+    first = await db.index.scan("fake-minilm", None, 2)
+    rest = await db.index.scan("fake-minilm", first[-1].document.id, 2)
 
     assert [e.document.id for e in first + rest] == ["a", "b", "c"]
     risotto = first[1].document
@@ -112,3 +112,35 @@ async def test_upsert_skips_current_rows_and_deleted_recipes(db: Database) -> No
 
     await db.admin.execute("DELETE FROM recipes WHERE id = 'here'")
     assert await stored(db.admin) == {}
+
+
+async def test_models_keep_their_own_rows_side_by_side(db: Database) -> None:
+    await seed(db.admin, "a", "Soup", ["leek"])
+    await seed(db.admin, "b", "Stew", ["beef"])
+    live = FakeEmbedder(model_id="mini")
+    await build_index(db.index, live, SPEC)
+    before = await stored_for(db.admin, "mini")
+
+    variant = EmbeddingTextSpec(fields=frozenset({"title"}))
+    report = await build_index(db.index, live, variant, model_id="mini#title")
+
+    assert report.stale == {"new": 2}
+    assert await stored_for(db.admin, "mini") == before
+    assert set(await stored_for(db.admin, "mini#title")) == {"a", "b"}
+    assert await db.index.coverage("mini#title") == (2, 2)
+    assert await db.index.coverage("nobody") == (0, 2)
+    # Each model's rows are current for its own text.
+    assert (await build_index(db.index, live, SPEC)).to_embed == 0
+    assert (await build_index(db.index, live, variant, model_id="mini#title")).to_embed == 0
+
+    await db.admin.execute("DELETE FROM recipes WHERE id = 'a'")
+    assert set(await stored_for(db.admin, "mini#title")) == {"b"}
+
+
+async def stored_for(admin: asyncpg.Connection, model_id: str) -> dict[str, tuple[str, object]]:
+    rows = await admin.fetch(
+        """SELECT recipe_id, content_hash, updated_at FROM agent.recipe_embedding
+           WHERE model_id = $1 ORDER BY recipe_id""",
+        model_id,
+    )
+    return {r["recipe_id"]: (r["content_hash"], r["updated_at"]) for r in rows}
