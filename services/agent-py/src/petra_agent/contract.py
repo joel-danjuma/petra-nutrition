@@ -223,6 +223,13 @@ class IndexRebuildResponse(BaseModel):
     embedded: Annotated[int, Field(ge=0)]
 
 
+class MealSlot(StrEnum):
+    breakfast = "breakfast"
+    lunch = "lunch"
+    dinner = "dinner"
+    snack = "snack"
+
+
 class Confidence(StrEnum):
     high = "high"
     medium = "medium"
@@ -257,6 +264,15 @@ class NutritionProvenance(BaseModel):
     matchedAs: str | None = None
     fdcId: float | None = None
     assumption: str | None = None
+
+
+class PlannedMeal(BaseModel):
+    slot: MealSlot
+    title: Annotated[str, Field(min_length=1)]
+    description: str | None = None
+    recipeId: str | None = None
+    ingredients: list[str]
+    prepMinutes: Annotated[int | None, Field(ge=0)] = None
 
 
 class ReceiptItem(BaseModel):
@@ -371,6 +387,38 @@ class ChatRequest(BaseModel):
     user: AgentUser
     context: AgentContext | None = None
     options: Options | None = None
+
+
+class MealPlanDay(BaseModel):
+    day: Annotated[int, Field(ge=1)]
+    meals: list[PlannedMeal]
+
+
+class MealPlanRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    days: Annotated[int, Field(ge=1, le=14)] = 7
+    slots: Annotated[list[MealSlot], Field(max_length=4, min_length=1)] = [
+        MealSlot.breakfast,
+        MealSlot.lunch,
+        MealSlot.dinner,
+        MealSlot.snack,
+    ]
+    servings: Annotated[int, Field(ge=1, le=12)] = 2
+    pantry: list[str] = []
+    allergies: list[str] = []
+    dietaryRestrictions: list[str] = []
+    healthGoals: list[str] = []
+    cuisinePreferences: list[str] = []
+    notes: Annotated[str | None, Field(max_length=500)] = None
+    ownerId: str | None = None
+
+
+class MealPlanResponse(BaseModel):
+    days: list[MealPlanDay]
+    notes: list[str] = []
+    compromises: list[str] = []
 
 
 class NutritionBreakdown(BaseModel):
