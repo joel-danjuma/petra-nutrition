@@ -1,4 +1,8 @@
+from collections.abc import Iterator
+
 import pytest
+
+import pg
 
 # Every variable Settings reads, so a developer's shell can't change a result.
 AGENT_ENV = (
@@ -23,6 +27,12 @@ AGENT_ENV = (
     "RECIPE_OVERFLOW_ENABLED",
     "TRANSFORMERS_CACHE",
     "LOG_LEVEL",
+    "EMBED_TEXT_FIELDS",
+    "EMBED_INSTRUCTION_STEPS",
+    "EMBED_INSTRUCTION_CHARS",
+    "LANGSMITH_TRACING",
+    "LANGCHAIN_TRACING_V2",
+    "LANGCHAIN_TRACING",
 )
 
 
@@ -30,3 +40,9 @@ AGENT_ENV = (
 def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in AGENT_ENV:
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(scope="module")
+def database_url() -> Iterator[str]:
+    """A migrated Postgres shared by one module's property tests; see tests/pg.py."""
+    yield from pg.module_database()

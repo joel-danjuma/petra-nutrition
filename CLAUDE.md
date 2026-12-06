@@ -141,7 +141,7 @@ malformed body in production.
 
 Endpoints (all under `/v1`, all requiring `X-Internal-Key`):
 `chat`, `chat/stream`, `recipes/retrieve`, `recipes/enrich`,
-`vision/pantry-items`, `vision/receipt`, `index/rebuild`. `/health` is
+`meal-plans/generate`, `vision/pantry-items`, `vision/receipt`, `index/rebuild`. `/health` is
 unauthenticated.
 
 `chatResponseSchema` carries optional `generatedRecipe`, `nutrition`,

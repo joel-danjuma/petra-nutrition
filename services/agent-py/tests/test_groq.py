@@ -244,7 +244,7 @@ async def test_a_daily_limit_is_reported_and_never_retried(groq: respx.MockRoute
     )
 
     with pytest.raises(RateLimited) as error:
-        await Harness().models.model_for("compose").complete(PROMPT)
+        await Harness().models.model_for("router").complete(PROMPT)
 
     assert route.call_count == 1
     assert error.value.daily
@@ -436,3 +436,73 @@ async def test_a_cancelled_stream_raises_and_closes_the_connection(
     with pytest.raises(asyncio.CancelledError):
         await task
     assert body.closed
+
+
+# ---------------------------------------------------------------- routing and fallback
+
+
+def every_body(route: respx.Route) -> list[dict[str, Any]]:
+    return [json.loads(call.request.content) for call in route.calls]
+
+
+async def test_each_role_is_sent_with_its_configured_route(groq: respx.MockRouter) -> None:
+    route = groq.post("/chat/completions").mock(return_value=completion())
+
+    await Harness().models.model_for("respond").complete(PROMPT)
+    await Harness().models.model_for("compose").complete(PROMPT)
+
+    respond, compose = every_body(route)
+    assert (respond["model"], respond["temperature"], respond["max_completion_tokens"]) == (
+        "openai/gpt-oss-20b",
+        0.7,
+        3000,
+    )
+    assert "response_format" not in respond and respond["top_p"] == 0.9
+    assert (compose["model"], compose["reasoning_effort"]) == ("openai/gpt-oss-120b", "medium")
+    assert compose["response_format"] == {"type": "json_object"}
+
+
+async def test_a_rate_limited_smart_role_falls_back_once_to_the_fast_tier(
+    groq: respx.MockRouter,
+) -> None:
+    route = groq.post("/chat/completions").mock(
+        side_effect=[rate_limited("Limit reached on tokens per day (TPD)."), completion("ok")]
+    )
+
+    reply = await Harness().models.model_for("compose").complete(PROMPT)
+
+    first, second = every_body(route)
+    assert (first["model"], second["model"]) == ("openai/gpt-oss-120b", "openai/gpt-oss-20b")
+    assert second["reasoning_effort"] == "low"
+    assert reply.text == "ok"
+
+
+async def test_both_tiers_limited_raises_after_one_call_each(groq: respx.MockRouter) -> None:
+    route = groq.post("/chat/completions").mock(
+        return_value=rate_limited("Limit reached on tokens per day (TPD).")
+    )
+
+    with pytest.raises(RateLimited):
+        await Harness().models.model_for("compose").complete(PROMPT)
+
+    assert [b["model"] for b in every_body(route)] == ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]
+
+
+async def test_an_explicit_model_never_falls_back(groq: respx.MockRouter) -> None:
+    route = groq.post("/chat/completions").mock(
+        return_value=rate_limited("Limit reached on tokens per day (TPD).")
+    )
+
+    with pytest.raises(RateLimited):
+        await Harness().models.model_for("compose", model="pinned").complete(PROMPT)
+
+    assert [b["model"] for b in every_body(route)] == ["pinned"]
+
+
+async def test_other_failures_do_not_fall_back(groq: respx.MockRouter) -> None:
+    route = groq.post("/chat/completions").mock(return_value=httpx.Response(400, json={}))
+
+    with pytest.raises(ProviderUnavailable):
+        await Harness().models.model_for("compose").complete(PROMPT)
+
+    assert route.call_count == 1

@@ -493,6 +493,62 @@ export const visionRequestSchema = z.object({
 
 export type VisionRequest = z.infer<typeof visionRequestSchema>;
 
+/* ------------------------------------------------------------- meal plans */
+
+/**
+ * `POST /v1/meal-plans/generate` — a plan for the next few days.
+ *
+ * Replaces the API's free-text "format as structured JSON" chat message with
+ * a typed exchange: the agent returns a validated plan, the API persists it.
+ * Allergies and diets are hard constraints, checked against every meal's
+ * title and ingredients before the plan leaves the agent. A meal taken from
+ * the recipe library carries its `recipeId`, and its ingredients are the
+ * library's, not the model's.
+ */
+export const mealSlotSchema = z.enum(['breakfast', 'lunch', 'dinner', 'snack']);
+
+export const mealPlanRequestSchema = z.object({
+  days: z.number().int().min(1).max(14).default(7),
+  slots: z.array(mealSlotSchema).min(1).max(4).default(['breakfast', 'lunch', 'dinner', 'snack']),
+  servings: z.number().int().min(1).max(12).default(2),
+  pantry: z.array(z.string()).default([]),
+  allergies: z.array(z.string()).default([]),
+  dietaryRestrictions: z.array(z.string()).default([]),
+  healthGoals: z.array(z.string()).default([]),
+  cuisinePreferences: z.array(z.string()).default([]),
+  /** Free-text wishes ("quick weeknight dinners"). Never a constraint. */
+  notes: z.string().max(500).optional(),
+  /** The caller's user id, so their private recipes can be planned too. */
+  ownerId: z.string().optional(),
+}).strict();
+
+export const plannedMealSchema = z.object({
+  slot: mealSlotSchema,
+  title: z.string().min(1),
+  description: z.string().optional(),
+  /** Set only for a recipe from the library, and only one retrieval returned. */
+  recipeId: z.string().optional(),
+  ingredients: z.array(z.string()),
+  prepMinutes: z.number().int().min(0).optional(),
+});
+
+export const mealPlanDaySchema = z.object({
+  day: z.number().int().min(1),
+  meals: z.array(plannedMealSchema),
+});
+
+export const mealPlanResponseSchema = z.object({
+  days: z.array(mealPlanDaySchema),
+  notes: z.array(z.string()).default([]),
+  compromises: z.array(z.string()).default([]),
+});
+
+export type MealSlot = z.infer<typeof mealSlotSchema>;
+export type MealPlanRequest = z.infer<typeof mealPlanRequestSchema>;
+export type PlannedMeal = z.infer<typeof plannedMealSchema>;
+export type MealPlanDay = z.infer<typeof mealPlanDaySchema>;
+export type MealPlanResponse = z.infer<typeof mealPlanResponseSchema>;
+
 /* ---------------------------------------------------------------- receipt */
 
 /**

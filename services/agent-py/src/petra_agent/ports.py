@@ -42,7 +42,10 @@ class LookupFailed(Exception):
 
 # ---------------------------------------------------------------- models
 
-ModelRole = Literal["router", "compose", "nutrition", "respond", "enrich"]
+# eval_draft is offline only: it writes candidate eval queries, never serves a user.
+ModelRole = Literal[
+    "router", "compose", "nutrition", "respond", "enrich", "meal_plan", "eval_draft"
+]
 ChatRole = Literal["system", "user", "assistant"]
 
 
@@ -114,7 +117,19 @@ class VisionModel(Protocol):
     error object that carries the key (KI-13).
     """
 
-    async def read(self, task: VisionTask, image: Image, prompt: str) -> Completion: ...
+    async def read(
+        self,
+        task: VisionTask,
+        image: Image,
+        prompt: str,
+        *,
+        schema: Mapping[str, object] | None = None,
+    ) -> Completion:
+        """``schema``, a JSON Schema, asks the provider for structured output where it can.
+
+        The caller validates the answer either way: a schema is a request, not a guarantee.
+        """
+        ...
 
 
 # ---------------------------------------------------------------- embeddings
@@ -131,6 +146,19 @@ class Embedder(Protocol):
 
     async def embed(self, texts: Sequence[str]) -> list[list[float]]:
         """One L2-normalised vector of ``dims`` per text, in order."""
+        ...
+
+
+class Reranker(Protocol):
+    """Rescores (query, document) pairs jointly, as a cross-encoder does; slower, finer."""
+
+    @property
+    def model_id(self) -> str: ...
+
+    async def warm_up(self) -> None: ...
+
+    async def score(self, query: str, documents: Sequence[str]) -> list[float]:
+        """One relevance score per document, in order; higher is more relevant."""
         ...
 
 
@@ -227,26 +255,176 @@ class RecipeLibrary(Protocol):
     async def library_recipe(self, recipe_id: str) -> LibraryRecipe | None: ...
 
 
+Signal = Literal["pantry", "lexical", "semantic"]
+
+# Reciprocal Rank Fusion's constant, from the original paper. A recipe's fused
+# score is the sum over the signals that returned it of 1 / (RRF_K + rank),
+# with rank 1-based.
+RRF_K = 60
+
+
+@dataclass(frozen=True, slots=True)
+class HybridQuery:
+    """Every retrieval signal for one search, run and fused together.
+
+    A signal runs only when its input is present; see ``signals``.
+    """
+
+    where: CandidateFilter
+    # Alternative term lists: an ingredient is covered when every term of some
+    # list matches it as a whole word. Spellings arrive expanded, as from
+    # food_terms.pantry_term_sets. Empty terms and lists are ignored.
+    pantry_terms: tuple[tuple[str, ...], ...] = ()
+    # The lexical query. Runs at two characters or more, after trimming.
+    text: str | None = None
+    # The semantic query: an embedding, and the model that produced it.
+    vector: tuple[float, ...] | None = None
+    model: str | None = None
+    # How many candidates each signal contributes before fusion.
+    per_signal: int = 60
+    # How many fused candidates come back.
+    limit: int = 18
+
+    def __post_init__(self) -> None:
+        if (self.vector is None) != (self.model is None):
+            raise ValueError("a query vector needs the model that produced it, and vice versa")
+        if self.vector is not None and len(self.vector) != EMBEDDING_DIMS:
+            raise ValueError(f"query vector has {len(self.vector)} dims, expected {EMBEDDING_DIMS}")
+        if not 1 <= self.per_signal <= 1000:
+            raise ValueError("per_signal must be between 1 and 1000")
+        if self.limit < 1:
+            raise ValueError("limit must be at least 1")
+
+    @property
+    def lexical_text(self) -> str | None:
+        text = (self.text or "").strip()
+        return text if len(text) >= 2 else None
+
+    @property
+    def pantry_items(self) -> tuple[tuple[str, ...], ...]:
+        """Each item's distinct non-empty terms, sorted; items left with none dropped."""
+        items = (tuple(sorted({t for t in item if t})) for item in self.pantry_terms)
+        return tuple(item for item in items if item)
+
+    @property
+    def signals(self) -> tuple[Signal, ...]:
+        wanted: list[Signal] = []
+        if self.pantry_items:
+            wanted.append("pantry")
+        if self.lexical_text is not None:
+            wanted.append("lexical")
+        if self.vector is not None:
+            wanted.append("semantic")
+        return tuple(wanted)
+
+
+@dataclass(frozen=True, slots=True)
+class FusedCandidate:
+    recipe: HydratedRecipe
+    score: float
+    # 1-based rank within each signal that returned it, None where it did not.
+    pantry_rank: int | None = None
+    lexical_rank: int | None = None
+    semantic_rank: int | None = None
+
+    @property
+    def id(self) -> str:
+        return self.recipe.id
+
+    @property
+    def reasons(self) -> tuple[Signal, ...]:
+        ranks: tuple[tuple[Signal, int | None], ...] = (
+            ("pantry", self.pantry_rank),
+            ("lexical", self.lexical_rank),
+            ("semantic", self.semantic_rank),
+        )
+        return tuple(signal for signal, rank in ranks if rank is not None)
+
+
+class Retriever(Protocol):
+    async def retrieve(self, query: HybridQuery) -> list[FusedCandidate]:
+        """Up to ``query.limit`` recipes, best fused score first, ties by id, hydrated.
+
+        ``query.where`` is applied inside every signal, before it ranks, so a
+        blocked or invisible recipe never takes a rank another recipe needed.
+        One statement: if it fails, the whole search raises.
+        """
+        ...
+
+
 @dataclass(frozen=True, slots=True)
 class RecipeDocument:
-    """What a recipe's embedding is built from."""
+    """What a recipe's embedding is built from.
+
+    Everything the recipe has; ``indexing.EmbeddingTextSpec`` decides how much
+    of it, the instructions especially, reaches the embedded text.
+    """
 
     id: str
     title: str
     description: str | None
     cuisine: str | None
     tags: tuple[str, ...]
+    # In recipe order.
     ingredient_names: tuple[str, ...]
-    # The first two steps only.
+    # Every step, in order.
     instructions: tuple[str, ...]
 
 
+# The width of ``agent.recipe_embedding.embedding``. An embedder of any other
+# width cannot write to the index.
+EMBEDDING_DIMS = 384
+
+
+@dataclass(frozen=True, slots=True)
+class IndexedState:
+    """What the index holds for a recipe: enough to tell whether it is stale."""
+
+    model_id: str
+    content_hash: str
+
+
+@dataclass(frozen=True, slots=True)
+class IndexEntry:
+    document: RecipeDocument
+    # None when the recipe has never been embedded with the model scanned for.
+    stored: IndexedState | None
+
+
+@dataclass(frozen=True, slots=True)
+class EmbeddingRow:
+    recipe_id: str
+    content_hash: str
+    vector: tuple[float, ...]
+
+
 class EmbeddingIndex(Protocol):
-    """``recipe_embeddings``: the one table this service writes."""
+    """``agent.recipe_embedding``: the one table this service writes."""
 
     async def documents(self, ids: Sequence[str]) -> list[RecipeDocument]: ...
 
-    async def write_vector(self, recipe_id: str, vector: Sequence[float], model: str) -> None: ...
+    async def scan(self, model_id: str, after: str | None, limit: int) -> list[IndexEntry]:
+        """Up to ``limit`` recipes with ids greater than ``after``, in id order.
+
+        Each with its stored row for ``model_id``, if it has one.
+
+        Keyset paging: stable while rows are written behind the cursor, and
+        each page is one index range scan however deep into the corpus it is.
+        """
+        ...
+
+    async def coverage(self, model_id: str) -> tuple[int, int]:
+        """(recipes with a row for ``model_id``, all recipes)."""
+        ...
+
+    async def upsert(self, model_id: str, rows: Sequence[EmbeddingRow]) -> int:
+        """Write ``rows`` under ``model_id`` as one batch; return how many rows changed.
+
+        Rows under other model ids are never touched. A row whose hash already
+        matches is left untouched, and a row
+        for a recipe deleted since it was scanned is skipped, not an error.
+        """
+        ...
 
 
 # ---------------------------------------------------------------- nutrition

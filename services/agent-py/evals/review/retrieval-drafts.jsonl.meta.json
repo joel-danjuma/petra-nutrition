@@ -1,0 +1,20 @@
+{
+  "generated_at": "2026-12-02T20:32:42+00:00",
+  "model": "openai/gpt-oss-20b",
+  "seed": 0,
+  "requested": 150,
+  "drafted": 150,
+  "by_type": {
+    "pantry": 50,
+    "lexical": 50,
+    "semantic": 50
+  },
+  "complete": true,
+  "public_recipes": 796,
+  "model_calls": 170,
+  "rejected": {
+    "names_dish": 19,
+    "off_topic": 1
+  },
+  "note": "Unlabelled drafts. Label relevance, then move reviewed cases into evals/datasets/retrieval.jsonl."
+}
