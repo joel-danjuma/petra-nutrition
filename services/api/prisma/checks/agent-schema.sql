@@ -193,10 +193,24 @@ VALUES ('ci-agent-schema-check', 'ci-model', 'hash-1',
 INSERT INTO agent.recipe_embedding (recipe_id, model_id, content_hash, embedding)
 VALUES ('ci-agent-schema-check', 'ci-model', 'hash-2',
         array_fill(0.2::real, ARRAY[384])::vector)
-ON CONFLICT (recipe_id) DO UPDATE
+ON CONFLICT (recipe_id, model_id) DO UPDATE
 SET content_hash = EXCLUDED.content_hash,
     embedding    = EXCLUDED.embedding,
     updated_at   = now();
+
+-- A second model's row sits beside the first rather than replacing it.
+INSERT INTO agent.recipe_embedding (recipe_id, model_id, content_hash, embedding)
+VALUES ('ci-agent-schema-check', 'ci-model#variant', 'hash-1',
+        array_fill(0.3::real, ARRAY[384])::vector);
+
+DO $$
+BEGIN
+  IF (SELECT count(*) FROM agent.recipe_embedding
+      WHERE recipe_id = 'ci-agent-schema-check') <> 2 THEN
+    RAISE EXCEPTION 'agent.recipe_embedding does not hold one row per model';
+  END IF;
+END
+$$;
 
 DO $$
 DECLARE
