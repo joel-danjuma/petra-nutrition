@@ -2,54 +2,65 @@
 #
 # Owns authentication, all persistence and every Prisma migration. It holds no
 # model provider keys — those live in the agent image.
-FROM node:18-alpine AS base
-RUN corepack enable && corepack prepare pnpm@9 --activate
-
-# ---------------------------------------------------------------- deps
-FROM base AS deps
-RUN apk add --no-cache libc6-compat
+#
+# pnpm 11 because pnpm-workspace.yaml holds settings (shamefullyHoist,
+# allowBuilds) that older versions ignore; pnpm 11 needs Node 22.
+FROM node:22-alpine AS base
+# openssl: Prisma's engines pick their build from the version they find.
+RUN apk add --no-cache libc6-compat openssl \
+ && npm install -g pnpm@11.11.0
 WORKDIR /app
 
-# Only the manifests, so a source change doesn't invalidate the install layer.
+# The manifests of the API and of every workspace package it depends on,
+# directly or through another. Only these, so a source change does not
+# invalidate the install layers.
+FROM base AS manifests
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/shared/package.json ./packages/shared/
 COPY packages/service-kit/package.json ./packages/service-kit/
 COPY packages/agent-contract/package.json ./packages/agent-contract/
+COPY packages/food-measures/package.json ./packages/food-measures/
 COPY services/api/package.json ./services/api/
 
-# `pnpm install`, not `npm ci`: this repo has no package-lock.json, and the
-# previous Dockerfile's `npm ci --only=production` could never have built.
-RUN pnpm install --frozen-lockfile --filter @petra/api...
-
-# --------------------------------------------------------------- build
-FROM base AS builder
-WORKDIR /app
-COPY --from=deps /app/node_modules ./node_modules
-COPY --from=deps /app/packages ./packages
-COPY --from=deps /app/services ./services
-COPY . .
-
-RUN pnpm --filter @petra/api run db:generate
-RUN pnpm --filter @petra/api run build
+# --------------------------------------------------------------- check
+# Type-checks the API with its dev dependencies. The runner needs the marker
+# this writes, so a type error fails the image rather than the first request.
+FROM manifests AS check
+RUN pnpm install --frozen-lockfile --filter "@petra/api..."
+COPY tsconfig.json ./
+COPY packages ./packages
+COPY services/api ./services/api
+RUN pnpm --filter @petra/api run db:generate \
+ && pnpm --filter @petra/api run type-check \
+ && touch /type-checked
 
 # -------------------------------------------------------------- runner
-FROM base AS runner
-WORKDIR /app
-ENV NODE_ENV=production
+FROM manifests AS runner
+ENV NODE_ENV=production \
+    UPLOAD_DIR=/app/uploads \
+    LOG_FILE_PATH=/app/logs/app.log
 
-RUN addgroup --system --gid 1001 nodejs && adduser --system --uid 1001 nodejs
+RUN pnpm install --frozen-lockfile --prod --filter "@petra/api..."
 
-COPY --from=builder --chown=nodejs:nodejs /app/node_modules ./node_modules
-COPY --from=builder --chown=nodejs:nodejs /app/packages ./packages
-COPY --from=builder --chown=nodejs:nodejs /app/services/api/dist ./dist
-COPY --from=builder --chown=nodejs:nodejs /app/services/api/package.json ./package.json
-COPY --from=builder --chown=nodejs:nodejs /app/services/api/prisma ./prisma
+COPY tsconfig.json ./
+COPY packages ./packages
+COPY services/api ./services/api
+COPY --from=check /type-checked /tmp/type-checked
 
-RUN mkdir -p uploads logs && chown -R nodejs:nodejs uploads logs
+# Prisma's client is generated here because the engines must match this image.
+RUN pnpm --filter @petra/api run db:generate
+
+RUN addgroup --system --gid 1001 nodejs && adduser --system --uid 1001 nodejs \
+ && mkdir -p uploads logs && chown -R nodejs:nodejs uploads logs
+
+# `npx prisma migrate deploy` finds prisma/schema.prisma from here.
+WORKDIR /app/services/api
 USER nodejs
 
 EXPOSE 3001
-HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
-  CMD wget -qO- http://localhost:3001/health || exit 1
+HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
+  CMD wget -qO- http://127.0.0.1:3001/health || exit 1
 
-CMD ["node", "dist/index.js"]
+# From source, through tsx: the shared packages publish TypeScript
+# (`"main": "src/index.ts"`), which plain node cannot load from dist/.
+CMD ["node", "--import", "tsx", "src/index.ts"]

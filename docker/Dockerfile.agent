@@ -1,61 +1,60 @@
-# Petra agent service.
+# Petra agent service (services/agent-py).
 #
 # Chat orchestration, hybrid recipe retrieval, the local embedding model and
 # vision. This is the only image that carries GROQ_API_KEY and GEMINI_API_KEY,
 # and it is never published through the reverse proxy.
-FROM node:18-alpine AS base
-RUN corepack enable && corepack prepare pnpm@9 --activate
+#
+# Built from the repository root (context: ..), like the api and web images.
 
-# ---------------------------------------------------------------- deps
-FROM base AS deps
-# libc6-compat for Prisma's engines; vips for sharp's image preprocessing.
-RUN apk add --no-cache libc6-compat vips-dev
+# ------------------------------------------------------------------ build
+FROM python:3.12-slim AS builder
+# Pinned to the minor version uv_build in pyproject.toml requires.
+COPY --from=ghcr.io/astral-sh/uv:0.11 /uv /bin/uv
+
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=never \
+    UV_PROJECT_ENVIRONMENT=/app/.venv
 WORKDIR /app
 
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
-COPY packages/service-kit/package.json ./packages/service-kit/
-COPY packages/agent-contract/package.json ./packages/agent-contract/
-COPY services/agent/package.json ./services/agent/
+# Dependencies first, so a source-only change reuses this layer. torch comes
+# from PyTorch's CPU index on Linux (see [tool.uv.sources]), not the CUDA wheel.
+COPY services/agent-py/pyproject.toml services/agent-py/uv.lock \
+     services/agent-py/.python-version services/agent-py/README.md ./
+RUN uv sync --locked --no-dev --no-install-project
 
-RUN pnpm install --frozen-lockfile --filter @petra/agent...
+COPY services/agent-py/src ./src
+# Non-editable: the venv carries the package (prompts and SQL included), so the
+# runner needs no source tree.
+RUN uv sync --locked --no-dev --no-editable
 
-# --------------------------------------------------------------- build
-FROM base AS builder
+# ----------------------------------------------------------------- runner
+FROM python:3.12-slim AS runner
 WORKDIR /app
-COPY --from=deps /app/node_modules ./node_modules
-COPY --from=deps /app/packages ./packages
-COPY --from=deps /app/services ./services
-COPY . .
 
-# Regenerates the read model from the API's schema and fails the build if the
-# committed projection is stale — the same drift gate CI runs.
-RUN pnpm --filter @petra/agent run sync-schema:check
-RUN pnpm --filter @petra/agent run db:generate
-RUN pnpm --filter @petra/agent exec tsc
+RUN groupadd --system --gid 1001 agent \
+ && useradd --system --uid 1001 --gid agent --home-dir /app agent
 
-# -------------------------------------------------------------- runner
-FROM base AS runner
-WORKDIR /app
-ENV NODE_ENV=production
-# A named volume mounts here, so the ~90MB MiniLM download survives restarts
-# instead of being refetched every time the container comes up.
-ENV TRANSFORMERS_CACHE=/app/.model-cache
+COPY --from=builder --chown=agent:agent /app/.venv /app/.venv
 
-RUN apk add --no-cache vips
-RUN addgroup --system --gid 1001 nodejs && adduser --system --uid 1001 nodejs
+ENV PATH=/app/.venv/bin:$PATH \
+    PYTHONUNBUFFERED=1 \
+    NODE_ENV=production \
+    AGENT_PORT=3002 \
+    # A named volume mounts here, so the ~90MB MiniLM download survives
+    # restarts instead of being refetched every time the container comes up.
+    TRANSFORMERS_CACHE=/app/.model-cache \
+    HF_HOME=/app/.model-cache
 
-COPY --from=builder --chown=nodejs:nodejs /app/node_modules ./node_modules
-COPY --from=builder --chown=nodejs:nodejs /app/packages ./packages
-COPY --from=builder --chown=nodejs:nodejs /app/services/agent/dist ./dist
-COPY --from=builder --chown=nodejs:nodejs /app/services/agent/package.json ./package.json
-COPY --from=builder --chown=nodejs:nodejs /app/services/agent/src/generated ./dist/generated
-
-RUN mkdir -p .model-cache logs && chown -R nodejs:nodejs .model-cache logs
-USER nodejs
+RUN mkdir -p .model-cache logs && chown -R agent:agent .model-cache logs
+USER agent
 
 EXPOSE 3002
-# start-period is generous: the first boot may download the embedding model.
+# /health answers 503 only when unhealthy; a model still loading is "degraded"
+# and 200. No wget or curl in the slim image, so Python does the probe.
 HEALTHCHECK --interval=30s --timeout=10s --start-period=90s --retries=3 \
-  CMD wget -qO- http://localhost:3002/health || exit 1
+  CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3002/health', timeout=5)"]
 
-CMD ["node", "dist/index.js"]
+# 0.0.0.0 inside the container only: compose publishes no port for it, so it
+# stays reachable from petra-network alone.
+CMD ["petra-agent", "serve", "--host", "0.0.0.0"]

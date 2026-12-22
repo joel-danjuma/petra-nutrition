@@ -1,51 +1,59 @@
 # Petra web frontend (Next.js).
 #
 # Talks only to the API gateway; it has no knowledge that the agent exists.
-FROM node:18-alpine AS base
-RUN corepack enable && corepack prepare pnpm@9 --activate
-
-# ---------------------------------------------------------------- deps
-FROM base AS deps
+#
+# pnpm 11 because pnpm-workspace.yaml holds settings (shamefullyHoist,
+# allowBuilds) that older versions ignore; pnpm 11 needs Node 22.
+FROM node:22-alpine AS base
 RUN apk add --no-cache libc6-compat
 WORKDIR /app
 
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
-COPY packages/shared/package.json ./packages/shared/
-COPY apps/web/package.json ./apps/web/
-
-# `pnpm install`, not `npm ci`: this repo has no package-lock.json, so the
-# previous `npm ci --only=production` could never have built.
-RUN pnpm install --frozen-lockfile --filter @petra/web...
-
 # --------------------------------------------------------------- build
 FROM base AS builder
-WORKDIR /app
-COPY --from=deps /app/node_modules ./node_modules
-COPY --from=deps /app/packages ./packages
-COPY --from=deps /app/apps ./apps
-COPY . .
+RUN npm install -g pnpm@11.11.0
 
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY packages/shared/package.json ./packages/shared/
+COPY packages/agent-contract/package.json ./packages/agent-contract/
+COPY packages/food-measures/package.json ./packages/food-measures/
+COPY apps/web/package.json ./apps/web/
+RUN pnpm install --frozen-lockfile --filter "@petra/web..."
+
+COPY tsconfig.json ./
+COPY scripts ./scripts
+COPY packages ./packages
+COPY apps/web ./apps/web
+
+# Next.js writes NEXT_PUBLIC_* into the browser bundle at build time, so these
+# are build arguments: setting them on the running container does nothing.
+ARG NEXT_PUBLIC_API_URL=http://localhost:3001/api
+ARG NEXT_PUBLIC_WEB_URL=http://localhost:3000
+ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL \
+    NEXT_PUBLIC_WEB_URL=$NEXT_PUBLIC_WEB_URL \
+    NEXT_TELEMETRY_DISABLED=1 \
+    pnpm_config_verify_deps_before_run=false
+# That last setting stops pnpm reinstalling the whole workspace when it sees
+# that only this app's packages were installed above.
 RUN pnpm --filter @petra/web run build
 
 # -------------------------------------------------------------- runner
 FROM base AS runner
-WORKDIR /app
-ENV NODE_ENV=production
-ENV NEXT_TELEMETRY_DISABLED=1
+ENV NODE_ENV=production \
+    NEXT_TELEMETRY_DISABLED=1 \
+    PORT=3000 \
+    HOSTNAME=0.0.0.0
 
 RUN addgroup --system --gid 1001 nodejs && adduser --system --uid 1001 nextjs
 
-COPY --from=builder /app/apps/web/public ./public
+# The standalone output mirrors the monorepo, so the server sits in apps/web.
 COPY --from=builder --chown=nextjs:nodejs /app/apps/web/.next/standalone ./
-COPY --from=builder --chown=nextjs:nodejs /app/apps/web/.next/static ./.next/static
+COPY --from=builder --chown=nextjs:nodejs /app/apps/web/.next/static ./apps/web/.next/static
+COPY --from=builder --chown=nextjs:nodejs /app/apps/web/public ./apps/web/public
 
 USER nextjs
 
 EXPOSE 3000
-ENV PORT=3000
-ENV HOSTNAME="0.0.0.0"
-
 HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
-  CMD wget -qO- http://localhost:3000/api/health || exit 1
+  CMD wget -qO- http://127.0.0.1:3000/api/health || exit 1
 
-CMD ["node", "server.js"]
+CMD ["node", "apps/web/server.js"]

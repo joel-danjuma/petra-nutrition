@@ -106,3 +106,6 @@ ds-bundle/
 
 # TypeScript incremental build state
 *.tsbuildinfo
+
+# Database backups written by scripts/deploy.sh
+backups/

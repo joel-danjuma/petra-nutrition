@@ -97,6 +97,9 @@ class ChatEventStream(Response):
         heartbeat_s: float = HEARTBEAT_S,
     ) -> None:
         super().__init__(headers=dict(HEADERS), media_type=self.media_type)
+        # Response.__init__ declares the length of its (empty) body, which on a
+        # stream makes uvicorn refuse every frame after the headers.
+        self.raw_headers = [(k, v) for k, v in self.raw_headers if k != b"content-length"]
         self._turn = turn
         self._thread_id = thread_id
         self._heartbeat_s = heartbeat_s

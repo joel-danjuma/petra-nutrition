@@ -4,12 +4,42 @@ Petra AI is a comprehensive kitchen management application that combines artific
 
 ## 🏗️ Architecture
 
-This project is built as a **monorepo** containing three main applications:
+A monorepo of three independently deployable services plus the client apps.
+Clients only ever talk to the API; the agent sits behind it on a private
+network.
 
-- **Backend Service** (`packages/backend`): Express.js API with PostgreSQL and Redis
-- **Web Frontend** (`packages/web`): Next.js web application with modern UI
-- **Mobile App** (`packages/mobile`): React Native app with Expo (coming soon)
-- **Shared Package** (`packages/shared`): Common types, API client, and utilities
+```
+ web / mobile ──HTTPS──► Caddy ──► API (:3001) ──HTTP + X-Internal-Key──► agent (:3002)
+                                     │                                      │
+                                     ├── Postgres (all data, all migrations)◄┤ reads recipes,
+                                     └── Redis                               │ owns recipe_embedding
+                                                                             └── Groq, Gemini, USDA FDC
+```
+
+| Service | Path | Stack | Owns |
+|---|---|---|---|
+| **API gateway** | `services/api` | Express, TypeScript, Prisma | Auth, every table and migration, JWT/SMTP/Stripe secrets |
+| **Agent** | `services/agent-py` | Python 3.12, FastAPI, LangGraph | Prompts, model choice, hybrid retrieval, the embedding index, vision; the only holder of `GROQ_API_KEY` and `GEMINI_API_KEY` |
+| **Web** | `apps/web` | Next.js 14 App Router | The web UI |
+| **Mobile** | `apps/mobile` | React Native, Expo | The mobile UI (coming soon) |
+
+Shared code:
+
+- `packages/agent-contract` — the zod wire contract between the API and the
+  agent. The agent's pydantic models (`services/agent-py/src/petra_agent/contract.py`)
+  are generated from it with `make contract`, so a drift fails CI rather than
+  production.
+- `packages/shared` — types, the API client, Zustand stores and design tokens
+  for both apps.
+- `packages/service-kit` — logger and HTTP error semantics for the API.
+- `packages/food-measures` — ingredient identity and quantity arithmetic.
+
+The agent is **stateless with respect to user data**: everything it knows about
+the caller (allergies, diet, pantry) arrives in the request, and its database
+role can read recipes and write `agent.recipe_embedding`, nothing else. Its
+only authentication is `INTERNAL_API_KEY`, which is why no port is published
+for it and Caddy never routes to it. Allergen and diet filtering is checked in
+code against the model's output, not left to a prompt.
 
 ## ✨ Features
 
@@ -28,7 +58,8 @@ This project is built as a **monorepo** containing three main applications:
 
 ### Prerequisites
 
-- Node.js 18+ and npm
+- Node.js 22+ and pnpm 11
+- Python 3.12 and [uv](https://docs.astral.sh/uv/) (for the agent)
 - Docker and Docker Compose
 - PostgreSQL 15+ (or use Docker)
 - Redis 7+ (or use Docker)
@@ -76,25 +107,60 @@ This project is built as a **monorepo** containing three main applications:
 
 ### Production Deployment
 
-1. **Configure environment variables**
+One Linux server running the whole stack with Docker Compose. Use at least
+4 GB of memory (8 GB is comfortable, since the images build on the server) and
+20 GB of free disk. The commands assume Ubuntu and root.
+
+1. **Point your domain at the server**: an `A` record with its IP address. Do
+   this first, because the HTTPS certificate depends on it.
+
+2. **Install Docker and open the firewall**
    ```bash
-   cp docker/.env.example docker/.env
-   # Edit docker/.env with production values
+   curl -fsSL https://get.docker.com | sh
+   ufw allow OpenSSH && ufw allow 80 && ufw allow 443 && ufw --force enable
    ```
 
-   `POSTGRES_PASSWORD` and `REDIS_PASSWORD` have no defaults: Compose refuses
-   to start the stack until both are set.
-
-2. **Deploy with Docker Compose**
+3. **Get the code and fill in the settings**
    ```bash
-   cd docker
-   docker-compose up -d
+   git clone https://github.com/joel-danjuma/petra-nutrition.git /opt/petra-ai
+   cd /opt/petra-ai
+   cp docker/.env.example docker/.env && chmod 600 docker/.env
+   nano docker/.env
    ```
 
-3. **Run database migrations**
+   Every variable under "Required" must be set, and `SITE_ADDRESS`,
+   `CORS_ORIGINS`, `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_WEB_URL` must name
+   your domain.
+
+4. **Deploy**
    ```bash
-   docker-compose exec backend npx prisma migrate deploy
+   ./scripts/deploy.sh --environment production --skip-tests
    ```
+
+   This builds the images, backs up the database if one is running, applies
+   migrations, starts everything and waits until it is healthy. Caddy gets the
+   HTTPS certificate by itself. To update later, `git pull` and run it again.
+
+5. **Load recipes, then build the search index.** A new database is empty.
+   ```bash
+   docker compose -f docker/docker-compose.yml exec -T postgres \
+     psql -U postgres -d petra_ai -v ON_ERROR_STOP=1 < recipes.sql
+   docker compose -f docker/docker-compose.yml exec agent petra-agent index
+   ```
+
+   To make `recipes.sql` from a development database:
+   ```bash
+   docker exec petra-postgres-dev pg_dump -U postgres -d petra_ai_dev \
+     --data-only --disable-triggers -t recipes -t recipe_ingredients \
+     -t recipe_instructions -t recipe_nutrition > recipes.sql
+   echo 'UPDATE public.recipes SET "createdById" = NULL;' >> recipes.sql
+   ```
+
+   The last line drops links to development users, who do not exist in
+   production.
+
+Only Caddy (ports 80 and 443) is public. The API and web ports are bound to the
+server's loopback address; Postgres, Redis and the agent publish none.
 
 ## 🛠️ Development
 
@@ -204,7 +270,11 @@ SMTP_USER="your-email@gmail.com"
 SMTP_PASS="your-app-password"
 ```
 
-#### Agent (`services/agent/.env`)
+#### Agent (`services/agent-py/.env`)
+
+Read by `petra-agent serve` (`pnpm run dev:agent`) and `petra-agent index`
+(`pnpm run agent:index`), both run from `services/agent-py`.
+
 ```env
 # Ideally a role with SELECT on the recipe tables and DML on
 # recipe_embeddings only.
@@ -213,7 +283,7 @@ AGENT_DATABASE_URL="postgresql://username:password@localhost:5432/petra_ai"
 # Model providers. Availability is per-account; check what a key can reach:
 #   curl https://api.groq.com/openai/v1/models -H "Authorization: Bearer $GROQ_API_KEY"
 GROQ_API_KEY="your-groq-api-key"
-GOOGLE_AI_API_KEY="your-gemini-api-key"
+GEMINI_API_KEY="your-gemini-api-key"   # GOOGLE_AI_API_KEY is also accepted
 GROQ_MODEL_FAST="openai/gpt-oss-20b"
 GROQ_MODEL_SMART="openai/gpt-oss-120b"
 
@@ -266,10 +336,11 @@ pnpm --filter @petra/api run db:import-recipes
 # photography.
 pnpm --filter @petra/api run db:import-dataset -- ./data/recipes.jsonl --require-image
 
-# Then build the semantic vectors. This is the long pole on a large corpus —
-# read the sizing note at the top of the script, and use --limit to measure the
-# rate on a sample before committing to a full run.
-pnpm --filter @petra/agent run embed
+# Then build the semantic vectors. Only new or changed recipes are embedded, so
+# a rerun is cheap and an interrupted run resumes. --dry-run counts what is
+# pending without loading the model. ~800 recipes take about six minutes on a
+# laptop CPU.
+pnpm run agent:index
 ```
 
 ## 📱 Mobile App
@@ -324,46 +395,13 @@ The API documentation is automatically generated and available at:
    gcloud compute instances create petra-ai-vm \
      --zone=us-central1-a \
      --machine-type=e2-standard-2 \
-     --image-family=ubuntu-2004-lts \
+     --image-family=ubuntu-2404-lts-amd64 \
      --image-project=ubuntu-os-cloud \
      --boot-disk-size=50GB
    ```
 
-2. **Install Docker and Docker Compose**
-   ```bash
-   # SSH into the VM and run setup script
-   curl -fsSL https://get.docker.com -o get-docker.sh
-   sudo sh get-docker.sh
-   sudo usermod -aG docker $USER
-   ```
-
-3. **Deploy application**
-   ```bash
-   # Clone repository
-   git clone https://github.com/your-org/petra-ai.git
-   cd petra-ai/docker
-
-   # Configure environment
-   cp .env.example .env
-   # Edit .env file
-
-   # Deploy
-   docker-compose up -d
-   ```
-
-### Domain and SSL Setup
-
-1. **Configure DNS** to point to your VM's external IP
-2. **Set up SSL certificates** using Let's Encrypt:
-   ```bash
-   # Install certbot
-   sudo apt install certbot
-
-   # Get certificate
-   sudo certbot certonly --standalone -d petra-ai.com -d api.petra-ai.com
-
-   # Update nginx configuration to use SSL
-   ```
+2. **Allow web traffic** to ports 80 and 443 in the VPC firewall, then follow
+   [Production Deployment](#production-deployment) on the VM.
 
 ## 🤝 Contributing
 
