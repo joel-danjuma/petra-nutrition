@@ -30,9 +30,10 @@
  *
  * After importing, build the vectors:
  *
- *   pnpm --filter @petra/agent run embed
+ *   pnpm run agent:index
  *
- * That is the long pole — read its sizing note before starting a large run.
+ * That is the long pole (roughly 130 recipes a minute on a laptop CPU). Run it
+ * with --dry-run first to see how many recipes are pending.
  */
 
 import { createReadStream } from 'node:fs';
@@ -426,7 +427,7 @@ async function main() {
     const total = await prisma.recipe.count();
     const withImages = await prisma.recipe.count({ where: { imageUrl: { not: null } } });
     console.log(`  recipes in db: ${total} (${withImages} with photography)`);
-    console.log('\n  Next: pnpm --filter @petra/agent run embed');
+    console.log('\n  Next: pnpm run agent:index');
   }
 }
 

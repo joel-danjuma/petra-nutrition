@@ -18,7 +18,8 @@
     "db:import-recipes": "tsx src/scripts/import-recipes.ts",
     "db:enrich-recipes": "tsx src/scripts/enrich-recipes.ts",
     "db:import-dataset": "tsx src/scripts/import-dataset.ts",
-    "db:dedupe-lists": "tsx src/scripts/dedupe-shopping-lists.ts"
+    "db:dedupe-lists": "tsx src/scripts/dedupe-shopping-lists.ts",
+    "smoke:agent": "tsx src/scripts/smoke-agent.ts"
   },
   "prisma": {
     "seed": "tsx src/database/seed.ts"
@@ -47,6 +48,7 @@
     "passport-local": "^1.0.0",
     "prisma": "^5.2.0",
     "redis": "^4.6.7",
+    "tsx": "^4.19.0",
     "uuid": "^11.0.0",
     "winston": "^3.10.0"
   },
@@ -57,6 +59,7 @@
     "@types/express": "^4.17.17",
     "@types/jest": "^29.5.3",
     "@types/jsonwebtoken": "^9.0.2",
+    "@types/multer": "^1.4.11",
     "@types/node": "^20.5.0",
     "@types/nodemailer": "^6.4.9",
     "@types/passport": "^1.0.12",
@@ -68,7 +71,6 @@
     "nodemon": "^3.0.1",
     "supertest": "^7.0.0",
     "ts-jest": "^29.1.1",
-    "tsx": "^4.19.0",
     "typescript": "^5.1.6"
   }
 }

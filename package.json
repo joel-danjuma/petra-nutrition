@@ -20,7 +20,8 @@
     "type-check": "pnpm -r run type-check",
     "clean": "pnpm -r run clean && rm -rf node_modules",
     "dev:api": "pnpm --filter @petra/api run dev",
-    "dev:agent": "pnpm --filter @petra/agent run dev"
+    "dev:agent": "uv run --directory services/agent-py petra-agent serve",
+    "agent:index": "uv run --directory services/agent-py petra-agent index"
   },
   "devDependencies": {
     "@eslint/js": "^9.0.0",

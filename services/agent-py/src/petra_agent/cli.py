@@ -1,5 +1,6 @@
-"""``petra-agent``: batch commands that run beside the service, not inside it.
+"""``petra-agent``: the service itself, and the batch commands that run beside it.
 
+    petra-agent serve [--host HOST] [--port N]
     petra-agent index [--dry-run] [--batch-size N] [--page-size N]
     petra-agent draft-retrieval-queries [--count N] [--seed N] [--out PATH] [--model ID] [--force]
     petra-agent eval retrieval --config NAME [--dataset PATH] [--out-dir DIR]
@@ -11,7 +12,8 @@ stopped part-way (the drafts so far are written). Both exit 2 for bad
 arguments or configuration, and ``draft-retrieval-queries`` also exits 2
 rather than overwrite a review file without ``--force``. ``eval retrieval``
 exits 0 with results written, 1 when the run failed, 2 for an unknown config,
-bad configuration, or a dataset with no labelled cases.
+bad configuration, or a dataset with no labelled cases. ``serve`` runs until
+stopped and exits 2 for bad configuration, before it binds a port.
 """
 
 import argparse
@@ -26,6 +28,8 @@ from typing import Any
 
 import asyncpg
 import httpx
+import uvicorn
+from fastapi import FastAPI
 from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
 from pydantic import ValidationError
@@ -36,6 +40,7 @@ from petra_agent.adapters.pg_retriever import PgRetriever
 from petra_agent.adapters.pg_seed_recipes import PgSeedRecipes
 from petra_agent.adapters.postgres_index import PostgresEmbeddingIndex
 from petra_agent.adapters.sentence_transformer import SentenceTransformerEmbedder
+from petra_agent.app import create_app
 from petra_agent.evals.draft_retrieval import (
     DEFAULT_COUNT,
     SeedRecipeSource,
@@ -63,6 +68,8 @@ from petra_agent.settings import IndexSettings, Settings
 
 log = get_logger(__name__)
 
+ServerRunner = Callable[[FastAPI, str, int], None]
+ServeEmbedderFactory = Callable[[Settings], Embedder]
 IndexOpener = Callable[[IndexSettings], AbstractAsyncContextManager[EmbeddingIndex]]
 EmbedderFactory = Callable[[IndexSettings], Embedder]
 
@@ -142,6 +149,18 @@ async def open_eval(settings: IndexSettings, config: EvalConfig) -> AsyncIterato
         await search_pool.close()
 
 
+def serve_embedder(settings: Settings) -> Embedder:
+    # Lazy: the model loads in the app's background warm-up, not here.
+    return SentenceTransformerEmbedder(cache_dir=settings.transformers_cache)
+
+
+def run_uvicorn(app: FastAPI, host: str, port: int) -> None:
+    # log_config=None keeps uvicorn off the root logger, which configure_logging
+    # owns. Its access log is off because RequestContext already logs each
+    # request once, with the request id.
+    uvicorn.run(app, host=host, port=port, log_config=None, access_log=False)
+
+
 def _positive(value: str) -> int:
     number = int(value)
     if number < 1:
@@ -152,6 +171,19 @@ def _positive(value: str) -> int:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="petra-agent")
     commands = parser.add_subparsers(dest="command", required=True)
+
+    serve = commands.add_parser(
+        "serve",
+        help="run the HTTP service",
+        description=(
+            "Serve /health and /v1 until stopped. Configuration comes from the "
+            "environment (or .env); a bad one exits 2 before the port is bound."
+        ),
+    )
+    # Loopback by default: outside a container nothing else should reach the
+    # agent, and in development /v1 may be running without INTERNAL_API_KEY.
+    serve.add_argument("--host", default="127.0.0.1", help="interface to bind")
+    serve.add_argument("--port", type=_positive, help="defaults to AGENT_PORT, then 3002")
 
     index = commands.add_parser(
         "index",
@@ -234,13 +266,35 @@ def main(
     open_drafting: DraftingOpener = open_drafting,
     open_eval: EvalOpener = open_eval,
     today: Callable[[], date] = lambda: datetime.now(UTC).date(),
+    run_server: ServerRunner = run_uvicorn,
+    make_serve_embedder: ServeEmbedderFactory = serve_embedder,
 ) -> int:
     args = _parser().parse_args(argv)
+    if args.command == "serve":
+        return _serve(args, run_server, make_serve_embedder)
     if args.command == "draft-retrieval-queries":
         return _draft(args, open_drafting)
     if args.command == "eval":
         return _eval_retrieval(args, open_eval, today())
     return _index(args, open_index, make_embedder)
+
+
+def _serve(
+    args: argparse.Namespace, run_server: ServerRunner, make_embedder: ServeEmbedderFactory
+) -> int:
+    try:
+        settings = Settings()
+    except ValidationError as error:
+        # hide_input_in_errors keeps keys and the database password out of this.
+        print(f"petra-agent: invalid configuration\n{error}", file=sys.stderr)
+        return 2
+
+    port: int = args.port or settings.port
+    # Without an embedder the app never leaves Embeddings.unavailable, and
+    # retrieval runs on pantry overlap and lexical matches alone.
+    app = create_app(settings, embedder=make_embedder(settings))
+    run_server(app, args.host, port)
+    return 0
 
 
 def _index(

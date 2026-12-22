@@ -13,7 +13,7 @@ Petra AI is a full-stack kitchen management application with AI-powered recipe d
 ```bash
 pnpm run dev             # Start everything concurrently (api, agent, web, mobile)
 pnpm run dev:api         # API gateway only (Express on port 3001)
-pnpm run dev:agent       # Agent service only (Express on port 3002)
+pnpm run dev:agent       # Agent only (services/agent-py, FastAPI on 3002; needs uv)
 pnpm run dev:web         # Web frontend only (Next.js on port 3000)
 pnpm run dev:mobile      # Mobile app only (Expo)
 ```
@@ -62,7 +62,8 @@ ESLint enforces the service boundary: `services/api` may not import from
 pnpm --filter @petra/api run db:migrate   # Run pending migrations (API owns them)
 pnpm --filter @petra/api run db:studio
 pnpm --filter @petra/api run db:seed
-pnpm --filter @petra/agent run embed      # Rebuild the semantic index
+pnpm run agent:index                      # Embed new/changed recipes (agent-py)
+pnpm --filter @petra/api run smoke:agent  # Live checks against a running agent
 
 # The agent's Prisma schema is GENERATED from the API's — never edit it:
 pnpm --filter @petra/agent run sync-schema        # regenerate
@@ -76,14 +77,12 @@ pnpm --filter @petra/agent run sync-schema:check  # CI drift gate
 docker-compose -f docker/docker-compose.dev.yml up -d postgres redis
 
 # Full production stack
-cd docker && docker-compose up -d
-
-# Run migrations inside the running container (the API owns them)
-docker compose exec api npx prisma migrate deploy
+# (settings from docker/.env; the migrate service applies migrations first)
+./scripts/deploy.sh --environment production --skip-tests
 ```
 
 The agent has no `ports:` block on purpose — it is reachable only from other
-containers on `petra-network`, and nginx does not route to it. Its only
+containers on `petra-network`, and Caddy does not route to it. Its only
 authentication is `INTERNAL_API_KEY`, so publishing it would expose an
 unauthenticated model endpoint.
 
@@ -119,7 +118,7 @@ clients: mobile and web talk to `:3001/api` exactly as before.
 | Owns | Auth, all persistence, every Prisma migration | Prompts, model choice, retrieval, the embedding index, graph state |
 | Holds | JWT secrets, SMTP, Stripe | `GROQ_API_KEY`, `GEMINI_API_KEY`, `FDC_API_KEY` |
 | Database | Everything | Reads recipes; owns `recipe_embeddings` only |
-| Reachable from | The internet, via nginx | The API only, on the private network |
+| Reachable from | The internet, via Caddy | The API only, on the private network |
 
 The agent is **stateless with respect to user data**. Everything it knows about
 the caller arrives in the request body; it cannot express a query against users,

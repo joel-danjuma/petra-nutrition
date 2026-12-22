@@ -1,5 +1,13 @@
+const path = require('path');
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  // A self-contained server for docker/Dockerfile.web. Tracing starts at the
+  // repository root because the shared packages live outside apps/web.
+  output: 'standalone',
+  experimental: {
+    outputFileTracingRoot: path.join(__dirname, '../../'),
+  },
   images: {
     remotePatterns: [
       {

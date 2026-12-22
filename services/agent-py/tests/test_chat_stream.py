@@ -82,6 +82,20 @@ async def test_a_turn_streams_progress_then_sanitised_chunks_then_done() -> None
     )
 
 
+async def test_the_stream_declares_no_content_length() -> None:
+    # A stream's length is unknown when its headers go out. A declared one (even
+    # 0) makes a real HTTP server refuse every frame after the headers: h11,
+    # under uvicorn, raises "Too much data for declared Content-Length". The
+    # in-process transport does not enforce it, so assert the header itself.
+    app = app_with(store=STORE, llm=FakeLLM("Leek gratin. [recipe:gratin]"))
+
+    async with serve(app) as agent:
+        response = await agent.post("/v1/chat/stream", json=CHAT, headers=AUTHED)
+
+    assert response.status_code == 200
+    assert "content-length" not in response.headers
+
+
 def test_frames_are_one_data_line_of_json() -> None:
     frame = encode_frame("chunk", {"content": "two\n\nlines"}).decode()
 

@@ -1,0 +1,24 @@
+# The only public entry point. With a real domain in SITE_ADDRESS, Caddy gets
+# and renews the HTTPS certificate itself and redirects HTTP to HTTPS.
+#
+# The agent has no route here on purpose: it is private to petra-network.
+{$SITE_ADDRESS} {
+	header {
+		X-Frame-Options DENY
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+
+	handle /api/* {
+		# Send each chat token as it arrives instead of buffering the stream.
+		reverse_proxy api:3001 {
+			flush_interval -1
+		}
+	}
+
+	handle {
+		encode zstd gzip
+		reverse_proxy web:3000
+	}
+}

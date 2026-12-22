@@ -1,0 +1,26 @@
+# Every image builds from the repository root, and the api and web Dockerfiles
+# `COPY . .`. Without this, a local build would send each service's .env into
+# the image and the agent's virtualenv (well over a gigabyte) into the context.
+**/.env
+**/.env.*
+!**/.env.example
+
+# services/agent-py: the image builds its own venv from uv.lock.
+**/.venv
+**/__pycache__
+**/.mypy_cache
+**/.pytest_cache
+**/.ruff_cache
+**/.hypothesis
+**/.model-cache
+
+# macOS metadata files from external drives.
+**/._*
+**/.DS_Store
+
+# Installed or built inside each image, never copied from the host.
+.git
+**/node_modules
+**/.next
+**/dist
+backups
