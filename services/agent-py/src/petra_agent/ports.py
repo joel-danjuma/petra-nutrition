@@ -451,6 +451,12 @@ class FoodMatch:
     # The row that was matched, verbatim, so a wrong match is visible.
     matched_as: str
     fdc_id: int | None = None
+    # The dataset's own code: an FNDDS food code, or an Open Food Facts barcode.
+    food_code: str | None = None
+    # nutrition.matching.match_confidence of matched_as against the ingredient.
+    confidence: float = 1.0
+    # Which data the macros came from, e.g. "FDC SR Legacy 2019-04-01".
+    dataset_version: str = ""
 
 
 class FoodDatabase(Protocol):

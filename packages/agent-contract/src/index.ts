@@ -130,6 +130,23 @@ export const nutritionProvenanceSchema = z.object({
   matchedAs: z.string().optional(),
   fdcId: z.number().optional(),
   /**
+   * The dataset's own code for the row: an FNDDS food code for a USDA Survey
+   * row, a barcode for an Open Food Facts product. Absent for Foundation and
+   * SR Legacy rows, whose only id is `fdcId`.
+   */
+  foodCode: z.string().optional(),
+  /**
+   * How well `matchedAs` names the ingredient, 0..1, from word overlap. 1 is
+   * the curated staple table or an exact name; "chickpeas" against "Chickpeas,
+   * puffed" scores lower than against "Chickpeas, NFS". Matches under the
+   * agent's threshold are not used at all: they come back `unresolved`.
+   */
+  matchConfidence: z.number().min(0).max(1).optional(),
+  /** Which data the numbers came from, e.g. "FDC SR Legacy 2019-04-01". */
+  datasetVersion: z.string().optional(),
+  /** Why an `unresolved` item contributed nothing. */
+  reason: z.enum(['no_quantity', 'no_match', 'low_confidence', 'lookup_failed']).optional(),
+  /**
    * How the mass was arrived at, when it was not simply read off the recipe —
    * "one chicken breast at about 174g", "plain flour at 0.53 g/ml". Present
    * only where something was assumed, so its absence means the number was
@@ -144,6 +161,15 @@ export const nutritionBreakdownSchema = z.object({
   /** 'low' whenever any ingredient fell back to a model estimate. */
   confidence: z.enum(['high', 'medium', 'low']),
   items: z.array(nutritionProvenanceSchema),
+  /**
+   * True when any ingredient is `unresolved`: the totals leave something out,
+   * so they are a floor, not a measurement.
+   */
+  estimated: z.boolean().optional(),
+  /** Which version of the grounded calculation produced this, e.g. "grounded-v1". */
+  calculation: z.string().optional(),
+  /** Every `datasetVersion` the totals draw on, sorted. */
+  datasets: z.array(z.string()).optional(),
 });
 
 /* -------------------------------------------------- generated recipe payload */
@@ -343,18 +369,49 @@ export const enrichRecipeResponseSchema = z.object({
   prepTime: z.number().int().nonnegative(),
   cookTime: z.number().int().nonnegative(),
   difficulty: z.enum(['EASY', 'MEDIUM', 'HARD']),
-  nutrition: z.object({
-    calories: z.number().nonnegative(),
-    protein: z.number().nonnegative(),
-    carbs: z.number().nonnegative(),
-    fat: z.number().nonnegative(),
-    fiber: z.number().nonnegative().optional(),
-    sugar: z.number().nonnegative().optional(),
-    sodium: z.number().nonnegative().optional(),
-  }),
+  /**
+   * Per serving, computed from food-database rows, never a model's estimate.
+   * Null when no ingredient could be matched at all: zeros would read as a
+   * measurement. Its provenance is `nutritionBreakdown`.
+   */
+  nutrition: z
+    .object({
+      calories: z.number().nonnegative(),
+      protein: z.number().nonnegative(),
+      carbs: z.number().nonnegative(),
+      fat: z.number().nonnegative(),
+      fiber: z.number().nonnegative().optional(),
+      sugar: z.number().nonnegative().optional(),
+      sodium: z.number().nonnegative().optional(),
+      /** Some ingredient was unmatched. Absent (an older agent) means: assume true. */
+      estimated: z.boolean().optional(),
+    })
+    .nullable(),
+  /** Per-ingredient provenance for `nutrition`; absent from an older agent. */
+  nutritionBreakdown: nutritionBreakdownSchema.optional(),
   safetyNote: z.string(),
   zeroWasteNote: z.string(),
   stepTips: z.array(z.object({ step: z.number().int(), tip: z.string() })),
+});
+
+/* ------------------------------------------------------- recipe nutrition */
+
+/**
+ * `POST /v1/recipes/nutrition` — the grounded calculation alone, no enrichment.
+ *
+ * What the API's nutrition backfill calls. Only the weight of a countable item
+ * the unit table does not know ("2 kohlrabi") may involve a model; every macro
+ * is a database row scaled in code.
+ */
+export const recipeNutritionRequestSchema = z.object({
+  servings: z.number().int().positive(),
+  ingredients: z.array(
+    z.object({ name: z.string(), amount: z.number(), unit: z.string() }).strict()
+  ),
+}).strict();
+
+export const recipeNutritionResponseSchema = z.object({
+  breakdown: nutritionBreakdownSchema,
 });
 
 /* ----------------------------------------------------------------- index */
@@ -479,6 +536,8 @@ export type IndexRebuildResponse = z.infer<typeof indexRebuildResponseSchema>;
 export type SaveGeneratedRecipeRequest = z.infer<typeof saveGeneratedRecipeRequestSchema>;
 export type EnrichRecipeRequest = z.infer<typeof enrichRecipeRequestSchema>;
 export type EnrichRecipeResponse = z.infer<typeof enrichRecipeResponseSchema>;
+export type RecipeNutritionRequest = z.infer<typeof recipeNutritionRequestSchema>;
+export type RecipeNutritionResponse = z.infer<typeof recipeNutritionResponseSchema>;
 export type RetrieveRequest = z.infer<typeof retrieveRequestSchema>;
 export type RetrievedRecipe = z.infer<typeof retrievedRecipeSchema>;
 export type RetrieveResponse = z.infer<typeof retrieveResponseSchema>;

@@ -1,11 +1,16 @@
 """Recipe enrichment, docs/agent-spec.md section 3.5: what an imported recipe lacks.
 
-Times, difficulty, per-serving nutrition, a "cook it safe" note, a "nothing
-gets binned" note, and up to three cooking tips tied to steps. One
-enrich-role call, validated as ``EnrichmentDraft`` with one repair allowed;
-then the model's macros are replaced by ``analyse()``'s computed ones unless
-those are low confidence (an ingredient could not be resolved) or the
-lookup failed, so the recipe screen and the chat agree about a dish.
+Times, difficulty, a "cook it safe" note, a "nothing gets binned" note, and
+up to three cooking tips tied to steps: one enrich-role call, validated as
+``EnrichmentDraft`` with one repair allowed.
+
+Per-serving nutrition is never the model's. It is ``analyse()``'s grounded
+calculation, food-database rows scaled in code, with provenance for every
+line. When an ingredient cannot be matched the totals are still returned,
+flagged ``estimated`` (they leave that ingredient out); when nothing at all
+can be matched there is no nutrition, because zeros would read as measured.
+Prompt v1 asked the model for macros too; it is kept only as the nutrition
+eval's baseline (``LlmNutritionEstimate``).
 
 The bounds are the reference's ``validateEnrichment``: reject, don't repair
 in code, so nothing implausible reaches the database. Step tips are filtered,
@@ -15,13 +20,19 @@ not rejected, as there: a tip for a step that does not exist is dropped.
 import asyncio
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
 from petra_agent.log import get_logger
-from petra_agent.nutrition.analyse import Breakdown, IngredientLine, analyse, js_round
+from petra_agent.nutrition.analyse import (
+    Breakdown,
+    IngredientLine,
+    NutritionFacts,
+    analyse,
+    js_round,
+)
 from petra_agent.ports import ChatMessage, FoodDatabase, ModelProvider
 from petra_agent.prompt_store import PROMPTS, PromptStore
 from petra_agent.structured import chat_ask, structured
@@ -58,13 +69,18 @@ class DraftNutrition(BaseModel):
         return _optional_amount(value)
 
 
+class LlmNutritionEstimate(BaseModel):
+    """The macros enrich prompt v1 asked the model for. The nutrition eval's baseline only."""
+
+    nutrition: DraftNutrition
+
+
 class EnrichmentDraft(BaseModel):
     """What the model must return; the bounds are validateEnrichment's."""
 
     prepTime: float = Field(ge=0, le=480)
     cookTime: float = Field(ge=0, le=1440)
     difficulty: Difficulty
-    nutrition: DraftNutrition
     safetyNote: str = Field(min_length=MIN_NOTE_CHARS)
     zeroWasteNote: str = Field(min_length=MIN_NOTE_CHARS)
     stepTips: list[Any] = []
@@ -101,18 +117,18 @@ class Enrichment:
     prep_time: int
     cook_time: int
     difficulty: Difficulty
-    calories: float
-    protein: float
-    carbs: float
-    fat: float
-    fiber: float | None
-    sugar: float | None
-    sodium: float | None
     safety_note: str
     zero_waste_note: str
     step_tips: tuple[StepTip, ...]
-    # Where the macros came from, for the log: computed, or the model's estimate.
-    nutrition_source: Literal["computed", "model"]
+    # The grounded calculation and its provenance; None only if it crashed.
+    breakdown: Breakdown | None
+
+    @property
+    def nutrition(self) -> NutritionFacts | None:
+        """Per serving, or None when no ingredient could be matched at all."""
+        if self.breakdown is None or self.breakdown.counted == 0:
+            return None
+        return self.breakdown.per_serving
 
 
 def step_tips(raw: Sequence[Any], step_count: int) -> tuple[StepTip, ...]:
@@ -165,71 +181,41 @@ async def enrich_recipe(
         label="enrich",
     )
     draft = answer.value
-    computed = await _computed(recipe, models, foods)
-    n = draft.nutrition
+    breakdown = await grounded_nutrition(recipe, models, foods)
     enrichment = Enrichment(
         prep_time=int(js_round(draft.prepTime)),
         cook_time=int(js_round(draft.cookTime)),
         difficulty=draft.difficulty,
-        calories=n.calories,
-        protein=n.protein,
-        carbs=n.carbs,
-        fat=n.fat,
-        fiber=n.fiber,
-        sugar=n.sugar,
-        sodium=n.sodium,
         safety_note=draft.safetyNote,
         zero_waste_note=draft.zeroWasteNote,
         step_tips=step_tips(draft.stepTips, len(recipe.instructions)),
-        nutrition_source="model",
+        breakdown=breakdown,
     )
-    if computed is not None:
-        c = computed.per_serving
-        enrichment = replace(
-            enrichment,
-            calories=c.calories,
-            protein=c.protein,
-            carbs=c.carbs,
-            fat=c.fat,
-            fiber=c.fiber,
-            sugar=c.sugar,
-            sodium=c.sodium,
-            nutrition_source="computed",
-        )
     log.info(
         "enrich response",
         prompt_id=prompt.id,
         prompt_version=prompt.version,
         model_id=answer.completion.model,
         repaired=answer.repaired,
-        nutrition_source=enrichment.nutrition_source,
+        nutrition="none" if enrichment.nutrition is None else "grounded",
+        nutrition_estimated=None if breakdown is None else breakdown.estimated,
         step_tips=len(enrichment.step_tips),
     )
     return enrichment
 
 
-async def _computed(
+async def grounded_nutrition(
     recipe: RecipeToEnrich, models: ModelProvider, foods: FoodDatabase
 ) -> Breakdown | None:
-    """``analyse()``'s macros when they can be trusted; None keeps the model's estimate.
+    """``analyse()``'s breakdown; None if it crashed.
 
-    Low confidence means a line could not be counted, and a total missing an
-    ingredient would come back as a confident-looking understatement. A
-    lookup failure keeps the estimate too: the rest of the enrichment is
-    still worth returning, so a nutrition outage does not fail an import.
+    A crash costs the nutrition, not the enrichment: the times, notes and tips
+    are still worth returning, so a nutrition bug does not fail an import.
     """
     try:
-        computed = await analyse(recipe.ingredients, recipe.servings, foods, models)
+        return await analyse(recipe.ingredients, recipe.servings, foods, models)
     except asyncio.CancelledError:
         raise
     except Exception as error:
-        log.warning(
-            "nutrition computation failed; keeping the estimate", error=type(error).__name__
-        )
+        log.warning("nutrition computation failed", error=type(error).__name__)
         return None
-    if computed.confidence == "low":
-        log.info(
-            "keeping the model's nutrition estimate", reason="ingredient resolution incomplete"
-        )
-        return None
-    return computed

@@ -3,7 +3,7 @@
 # every response's logged prompt_version says which text produced it.
 chat_system = 1
 nutrition_weights = 1
-enrich = 1
+enrich = 2
 meal_plan = 1
 vision_pantry_item = 1
 vision_receipt = 1

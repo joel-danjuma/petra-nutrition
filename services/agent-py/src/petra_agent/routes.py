@@ -14,10 +14,11 @@ from petra_agent.chat.graph import run_chat_turn
 from petra_agent.chat.nodes import ChatDeps
 from petra_agent.chat.stream import ChatEventStream
 from petra_agent.chat.turn import DEFAULT_MAX_RETRIEVED, Message, Reply, Turn
-from petra_agent.enrich import RecipeToEnrich, enrich_recipe
+from petra_agent.enrich import RecipeToEnrich, enrich_recipe, grounded_nutrition
 from petra_agent.errors import AgentError
 from petra_agent.meal_plan import PlanRequest, generate_meal_plan
 from petra_agent.nutrition.analyse import IngredientLine
+from petra_agent.nutrition.wire import breakdown_to_contract
 from petra_agent.ports import Image
 from petra_agent.prompt_store import PROMPTS
 from petra_agent.retrieval import RecipeRetrieval, RetrievalRequest, RetrievedRecipe
@@ -138,23 +139,54 @@ async def enrich(body: contract.EnrichRecipeRequest, request: Request) -> dict[s
         current.models,
         current.foods,
     )
+    n, breakdown = result.nutrition, result.breakdown
     response = contract.EnrichRecipeResponse(
         prepTime=result.prep_time,
         cookTime=result.cook_time,
         difficulty=contract.Difficulty(result.difficulty),
-        nutrition=contract.Nutrition(
-            calories=result.calories,
-            protein=result.protein,
-            carbs=result.carbs,
-            fat=result.fat,
-            fiber=result.fiber,
-            sugar=result.sugar,
-            sodium=result.sodium,
+        nutrition=None
+        if n is None or breakdown is None
+        else contract.Nutrition(
+            calories=n.calories,
+            protein=n.protein,
+            carbs=n.carbs,
+            fat=n.fat,
+            fiber=n.fiber,
+            sugar=n.sugar,
+            sodium=n.sodium,
+            estimated=breakdown.estimated,
         ),
+        nutritionBreakdown=None if breakdown is None else breakdown_to_contract(breakdown),
         safetyNote=result.safety_note,
         zeroWasteNote=result.zero_waste_note,
         stepTips=[contract.StepTip(step=t.step, tip=t.tip) for t in result.step_tips],
     )
+    data = response.model_dump(mode="json", exclude_none=True)
+    # Null is the answer when nothing could be matched, not an omission.
+    data["nutrition"] = None if response.nutrition is None else data["nutrition"]
+    return {"success": True, "data": data}
+
+
+@router.post("/recipes/nutrition", response_model=None)
+async def recipe_nutrition(
+    body: contract.RecipeNutritionRequest, request: Request
+) -> dict[str, Any]:
+    """The grounded calculation alone: what the API's nutrition backfill calls."""
+    current = runtime(request)
+    breakdown = await grounded_nutrition(
+        RecipeToEnrich(
+            title="",
+            cuisine=None,
+            servings=body.servings,
+            ingredients=tuple(IngredientLine(i.name, i.amount, i.unit) for i in body.ingredients),
+            instructions=(),
+        ),
+        current.models,
+        current.foods,
+    )
+    if breakdown is None:
+        raise AgentError(503, "NUTRITION_UNAVAILABLE", "Nutrition could not be calculated")
+    response = contract.RecipeNutritionResponse(breakdown=breakdown_to_contract(breakdown))
     return {"success": True, "data": response.model_dump(mode="json", exclude_none=True)}
 
 

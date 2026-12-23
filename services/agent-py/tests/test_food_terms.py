@@ -312,6 +312,8 @@ def test_any_line_naming_an_expanded_allergen_term_is_blocked(
     assert _as_python(pattern).search(line), (profile, term, line)
 
 
+# No deadline, as above.
+@settings(deadline=None)
 @given(
     profile=st.lists(st.sampled_from(ALLERGIES), max_size=3),
     diets=st.lists(

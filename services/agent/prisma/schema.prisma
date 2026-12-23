@@ -60,10 +60,11 @@ model Recipe {
 
   // Relations
   // createdBy: relation to User, omitted — not part of the agent's read model
-  ingredients     RecipeIngredient[]
-  instructions    RecipeInstruction[]
+  ingredients         RecipeIngredient[]
+  instructions        RecipeInstruction[]
   // nutrition: relation to RecipeNutrition, omitted — not part of the agent's read model
-  embedding       RecipeEmbedding?
+  // nutritionProvenance: relation to RecipeNutritionProvenance, omitted — not part of the agent's read model
+  embedding           RecipeEmbedding?
   // favorites: relation to UserFavorite, omitted — not part of the agent's read model
   // ratings: relation to UserRating, omitted — not part of the agent's read model
   // mealPlanMeals: relation to MealPlanMeal, omitted — not part of the agent's read model
@@ -106,8 +107,8 @@ model RecipeInstruction {
 }
 
 model RecipeEmbedding {
-  id       String @id @default(uuid())
-  recipeId String @unique
+  id        String                      @id @default(uuid())
+  recipeId  String                      @unique
   /// A pgvector column, not a Float[].
   ///
   /// The array form worked at a few hundred recipes: the agent loaded every
@@ -125,7 +126,7 @@ model RecipeEmbedding {
   /// Which model produced this vector — vectors from different models are not
   /// comparable, so a model change must invalidate the whole table.
   model     String
-  updatedAt DateTime @updatedAt
+  updatedAt DateTime                    @updatedAt
 
   recipe Recipe @relation(fields: [recipeId], references: [id], onDelete: Cascade)
 

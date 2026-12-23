@@ -4,6 +4,7 @@
     petra-agent index [--dry-run] [--batch-size N] [--page-size N]
     petra-agent draft-retrieval-queries [--count N] [--seed N] [--out PATH] [--model ID] [--force]
     petra-agent eval retrieval --config NAME [--dataset PATH] [--out-dir DIR]
+    petra-agent eval nutrition [--dataset PATH] [--out-dir DIR] [--preview]
 
 ``index`` exits 0 when the index is current, 1 when the run failed (every
 batch written before the failure stays written, and rerunning resumes).
@@ -13,7 +14,10 @@ arguments or configuration, and ``draft-retrieval-queries`` also exits 2
 rather than overwrite a review file without ``--force``. ``eval retrieval``
 exits 0 with results written, 1 when the run failed, 2 for an unknown config,
 bad configuration, or a dataset with no labelled cases. ``serve`` runs until
-stopped and exits 2 for bad configuration, before it binds a port.
+stopped and exits 2 for bad configuration, before it binds a port. ``eval
+nutrition`` exits 0 with the report written, 1 when the run failed, 2 for bad
+configuration, an unreadable dataset, or no hand-checked cases without
+``--preview``.
 """
 
 import argparse
@@ -34,13 +38,16 @@ from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
 from pydantic import ValidationError
 
+from petra_agent.adapters.cache import MemoryCache
 from petra_agent.adapters.cross_encoder import CrossEncoderReranker
+from petra_agent.adapters.food_database import FdcOffFoodDatabase
 from petra_agent.adapters.groq import GroqModels
 from petra_agent.adapters.pg_retriever import PgRetriever
 from petra_agent.adapters.pg_seed_recipes import PgSeedRecipes
 from petra_agent.adapters.postgres_index import PostgresEmbeddingIndex
 from petra_agent.adapters.sentence_transformer import SentenceTransformerEmbedder
 from petra_agent.app import create_app
+from petra_agent.evals import nutrition_eval
 from petra_agent.evals.draft_retrieval import (
     DEFAULT_COUNT,
     SeedRecipeSource,
@@ -63,7 +70,14 @@ from petra_agent.evals.retrieval_eval import (
 )
 from petra_agent.indexing import IndexReport, build_index
 from petra_agent.log import configure_logging, get_logger
-from petra_agent.ports import Embedder, EmbeddingIndex, ModelProvider, Reranker, Retriever
+from petra_agent.ports import (
+    Embedder,
+    EmbeddingIndex,
+    FoodDatabase,
+    ModelProvider,
+    Reranker,
+    Retriever,
+)
 from petra_agent.settings import IndexSettings, Settings
 
 log = get_logger(__name__)
@@ -112,6 +126,7 @@ async def open_drafting(
 
 
 DEFAULT_DATASET = Path("evals/datasets/retrieval.jsonl")
+DEFAULT_NUTRITION_DATASET = Path("evals/datasets/nutrition-checked.jsonl")
 DEFAULT_RESULTS = Path("evals/results")
 
 
@@ -147,6 +162,21 @@ async def open_eval(settings: IndexSettings, config: EvalConfig) -> AsyncIterato
             )
     finally:
         await search_pool.close()
+
+
+NutritionEvalOpener = Callable[
+    [Settings], AbstractAsyncContextManager[tuple[ModelProvider, FoodDatabase]]
+]
+
+
+@asynccontextmanager
+async def open_nutrition_eval(
+    settings: Settings,
+) -> AsyncIterator[tuple[ModelProvider, FoodDatabase]]:
+    # An in-process cache: an eval run should not read or warm production's.
+    key = None if settings.fdc_api_key is None else settings.fdc_api_key.get_secret_value()
+    async with httpx.AsyncClient() as http:
+        yield GroqModels(settings, http), FdcOffFoodDatabase(http, MemoryCache(), fdc_api_key=key)
 
 
 def serve_embedder(settings: Settings) -> Embedder:
@@ -234,6 +264,25 @@ def _parser() -> argparse.ArgumentParser:
     retrieval.add_argument("--config", required=True, choices=sorted(CONFIGS), help="what to run")
     retrieval.add_argument("--dataset", type=Path, default=DEFAULT_DATASET, help="labelled JSONL")
     retrieval.add_argument("--out-dir", type=Path, default=DEFAULT_RESULTS, help="results folder")
+
+    nutrition = suites.add_parser(
+        "nutrition",
+        help="compare old LLM nutrition estimates with the grounded calculation",
+        description=(
+            "For each hand-checked recipe, ask enrich prompt v1 for its macros (the old "
+            "LLM estimate) and run the grounded calculation, then write "
+            "<date>-nutrition.json and .md: MAE per macro for both and the worst cases. "
+            "--preview runs without checked values and reports how far the two disagree. "
+            "Needs GROQ_API_KEY; FDC_API_KEY for USDA matches."
+        ),
+    )
+    nutrition.add_argument(
+        "--dataset", type=Path, default=DEFAULT_NUTRITION_DATASET, help="checked recipes (JSONL)"
+    )
+    nutrition.add_argument("--out-dir", type=Path, default=DEFAULT_RESULTS, help="results folder")
+    nutrition.add_argument(
+        "--preview", action="store_true", help="no checked values needed; LLM vs grounded only"
+    )
     return parser
 
 
@@ -265,6 +314,7 @@ def main(
     make_embedder: EmbedderFactory = sentence_transformer,
     open_drafting: DraftingOpener = open_drafting,
     open_eval: EvalOpener = open_eval,
+    open_nutrition_eval: NutritionEvalOpener = open_nutrition_eval,
     today: Callable[[], date] = lambda: datetime.now(UTC).date(),
     run_server: ServerRunner = run_uvicorn,
     make_serve_embedder: ServeEmbedderFactory = serve_embedder,
@@ -274,6 +324,8 @@ def main(
         return _serve(args, run_server, make_serve_embedder)
     if args.command == "draft-retrieval-queries":
         return _draft(args, open_drafting)
+    if args.command == "eval" and args.suite == "nutrition":
+        return _eval_nutrition(args, open_nutrition_eval, today())
     if args.command == "eval":
         return _eval_retrieval(args, open_eval, today())
     return _index(args, open_index, make_embedder)
@@ -370,6 +422,59 @@ def _draft(args: argparse.Namespace, open_drafting: DraftingOpener) -> int:
     except Exception:
         log.exception("drafting failed; nothing written")
         return 1
+
+
+def _eval_nutrition(
+    args: argparse.Namespace, open_nutrition_eval: NutritionEvalOpener, run_date: date
+) -> int:
+    dataset: Path = args.dataset
+    try:
+        cases = nutrition_eval.load_nutrition_cases(dataset)
+    except (OSError, nutrition_eval.NutritionDatasetError) as error:
+        print(f"petra-agent: cannot read the dataset: {error}", file=sys.stderr)
+        return 2
+    checked = [c for c in cases if c.checked is not None]
+    if not args.preview:
+        if not checked:
+            print(
+                f"petra-agent: {dataset} has no hand-checked cases yet; fill in `checked` "
+                "or pass --preview",
+                file=sys.stderr,
+            )
+            return 2
+        cases = checked
+    if not cases:
+        print(f"petra-agent: {dataset} has no cases", file=sys.stderr)
+        return 2
+    try:
+        settings = Settings()
+    except ValidationError as error:
+        print(f"petra-agent: invalid configuration\n{error}", file=sys.stderr)
+        return 2
+
+    configure_logging(settings.log_level)
+
+    async def run() -> tuple[Path, Path]:
+        async with open_nutrition_eval(settings) as (models, foods):
+            results = await nutrition_eval.evaluate(cases, models, foods)
+        report = nutrition_eval.compare(results, preview=args.preview)
+        return nutrition_eval.write_report(
+            args.out_dir,
+            report,
+            results,
+            run_date=run_date,
+            dataset=dataset,
+            digest=nutrition_eval.dataset_digest(dataset),
+        )
+
+    try:
+        json_path, md_path = asyncio.run(run())
+    except Exception:
+        log.exception("nutrition eval failed")
+        return 1
+    print(md_path.read_text())
+    log.info("nutrition eval written", json=str(json_path), markdown=str(md_path))
+    return 0
 
 
 def _eval_retrieval(args: argparse.Namespace, open_eval: EvalOpener, run_date: date) -> int:
