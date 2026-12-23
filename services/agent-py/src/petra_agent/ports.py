@@ -42,9 +42,17 @@ class LookupFailed(Exception):
 
 # ---------------------------------------------------------------- models
 
-# eval_draft is offline only: it writes candidate eval queries, never serves a user.
+# The eval_ roles are offline only and never serve a user: one drafts candidate
+# eval queries, the other grades replies when models are compared.
 ModelRole = Literal[
-    "router", "compose", "nutrition", "respond", "enrich", "meal_plan", "eval_draft"
+    "router",
+    "compose",
+    "nutrition",
+    "respond",
+    "enrich",
+    "meal_plan",
+    "eval_draft",
+    "eval_judge",
 ]
 ChatRole = Literal["system", "user", "assistant"]
 
@@ -61,6 +69,8 @@ class Completion:
     # Which model actually served it: logged, never rendered.
     model: str
     tokens_used: int | None = None
+    # What the call cost, in US dollars, where the provider says.
+    cost_usd: float | None = None
 
 
 class ChatModel(Protocol):

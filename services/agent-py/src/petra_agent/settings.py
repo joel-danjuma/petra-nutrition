@@ -45,7 +45,7 @@ class Settings(BaseSettings):
 
     database_url: SecretStr = Field(validation_alias=_DATABASE_URL)
 
-    groq_api_key: SecretStr = Field(validation_alias="GROQ_API_KEY")
+    openrouter_api_key: SecretStr = Field(validation_alias="OPENROUTER_API_KEY")
     gemini_api_key: SecretStr | None = Field(
         default=None, validation_alias=AliasChoices("GEMINI_API_KEY", "GOOGLE_AI_API_KEY")
     )
@@ -56,24 +56,28 @@ class Settings(BaseSettings):
     gemini_timeout_seconds: float = Field(
         default=30.0, gt=0, validation_alias="GEMINI_TIMEOUT_SECONDS"
     )
-    groq_model_fast: str = Field(default="openai/gpt-oss-20b", validation_alias="GROQ_MODEL_FAST")
-    groq_model_smart: str = Field(
-        default="openai/gpt-oss-120b", validation_alias="GROQ_MODEL_SMART"
+    openrouter_model_fast: str = Field(
+        default="openai/gpt-oss-20b", validation_alias="OPENROUTER_MODEL_FAST"
+    )
+    openrouter_model_smart: str = Field(
+        default="openai/gpt-oss-120b", validation_alias="OPENROUTER_MODEL_SMART"
     )
 
-    groq_base_url: str = Field(
-        default="https://api.groq.com/openai/v1", validation_alias="GROQ_BASE_URL"
+    openrouter_base_url: str = Field(
+        default="https://openrouter.ai/api/v1", validation_alias="OPENROUTER_BASE_URL"
     )
-    groq_connect_timeout_seconds: float = Field(
-        default=5.0, gt=0, validation_alias="GROQ_CONNECT_TIMEOUT_SECONDS"
+    openrouter_connect_timeout_seconds: float = Field(
+        default=5.0, gt=0, validation_alias="OPENROUTER_CONNECT_TIMEOUT_SECONDS"
     )
     # The longest silence tolerated mid-reply: a whole completion, or the gap
     # between two streamed chunks. Under the API's 60 s chat timeout.
-    groq_read_timeout_seconds: float = Field(
-        default=45.0, gt=0, validation_alias="GROQ_READ_TIMEOUT_SECONDS"
+    openrouter_read_timeout_seconds: float = Field(
+        default=45.0, gt=0, validation_alias="OPENROUTER_READ_TIMEOUT_SECONDS"
     )
     # Including the first. Only calls that cannot have been billed are retried.
-    groq_max_attempts: int = Field(default=3, ge=1, le=5, validation_alias="GROQ_MAX_ATTEMPTS")
+    openrouter_max_attempts: int = Field(
+        default=3, ge=1, le=5, validation_alias="OPENROUTER_MAX_ATTEMPTS"
+    )
 
     internal_api_key: SecretStr | None = Field(default=None, validation_alias="INTERNAL_API_KEY")
 
@@ -127,7 +131,7 @@ class Settings(BaseSettings):
 class IndexSettings(BaseSettings):
     """What ``petra-agent index`` reads. Narrower than ``Settings`` on purpose.
 
-    Indexing needs a database and a model cache, not a Groq key: requiring one
+    Indexing needs a database and a model cache, not an OpenRouter key: requiring one
     would make a key-less batch host lie about having it.
 
     The text spec is configuration, not a flag, because whatever writes

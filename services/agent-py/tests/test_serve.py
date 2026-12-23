@@ -16,7 +16,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     for name in ("AGENT_PORT", "PORT", "NODE_ENV", "INTERNAL_API_KEY", "DATABASE_URL"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("AGENT_DATABASE_URL", "postgresql://agent:s3cret@localhost/petra")
-    monkeypatch.setenv("GROQ_API_KEY", "gsk-s3cret")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "gsk-s3cret")
     return monkeypatch
 
 
@@ -83,7 +83,7 @@ def test_flags_override_host_and_port(env: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize(
     ("name", "value"),
     [
-        ("GROQ_API_KEY", None),
+        ("OPENROUTER_API_KEY", None),
         ("AGENT_DATABASE_URL", "mysql://agent:s3cret@db/petra"),
         # Outside development and test, /v1 must not run unauthenticated.
         ("NODE_ENV", "production"),

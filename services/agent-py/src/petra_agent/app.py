@@ -11,7 +11,7 @@ from petra_agent import health, routes
 from petra_agent.adapters.cache import MemoryCache, RedisCache
 from petra_agent.adapters.food_database import FdcOffFoodDatabase
 from petra_agent.adapters.gemini import GeminiVision
-from petra_agent.adapters.groq import GroqModels
+from petra_agent.adapters.openrouter import OpenRouterModels
 from petra_agent.clients import Clients, ClientsFactory, open_clients
 from petra_agent.contract import Embeddings
 from petra_agent.errors import install_error_handlers
@@ -80,7 +80,7 @@ def create_app(
                 clients=clients,
                 started=time.monotonic(),
                 embeddings=Embeddings.unavailable if embedder is None else Embeddings.loading,
-                models=models if models is not None else GroqModels(settings, clients.http),
+                models=models if models is not None else OpenRouterModels(settings, clients.http),
                 foods=foods if foods is not None else _food_database(settings, clients),
                 vision=vision if vision is not None else gemini,
                 embedder=embedder,
