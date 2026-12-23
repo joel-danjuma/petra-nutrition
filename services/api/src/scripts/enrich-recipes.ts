@@ -78,11 +78,20 @@ async function enrich(recipe: any): Promise<'ok' | 'invalid' | 'failed'> {
       },
     });
 
-    await tx.recipeNutrition.upsert({
-      where: { recipeId: recipe.id },
-      create: { recipeId: recipe.id, ...data.nutrition },
-      update: data.nutrition,
-    });
+    // Null means no ingredient could be matched: leave what is there alone
+    // rather than write zeros. An agent that omits `estimated` is assumed to
+    // have estimated.
+    if (data.nutrition) {
+      const nutrition = {
+        ...data.nutrition,
+        estimated: data.nutrition.estimated ?? true,
+      };
+      await tx.recipeNutrition.upsert({
+        where: { recipeId: recipe.id },
+        create: { recipeId: recipe.id, ...nutrition },
+        update: nutrition,
+      });
+    }
 
     for (const { step, tip } of data.stepTips) {
       await tx.recipeInstruction.updateMany({

@@ -17,6 +17,13 @@ never counted as zero, so a gap shows instead of hiding in a total.
 One difference from the reference: a food database that could not be asked
 (``LookupFailed``) leaves that line unresolved for this call only. It is
 never cached as "no such food" (KI-23).
+
+Every counted line carries its provenance: the matched row, its FDC id and
+food code, how well it names the ingredient (``match_confidence``) and which
+dataset version it came from. A match under ``MIN_MATCH_CONFIDENCE`` is not
+counted: the line is unresolved with ``reason="low_confidence"`` and the
+rejected row is kept for the audit. Any unresolved line makes the breakdown
+``estimated``: its totals are a floor.
 """
 
 import math
@@ -28,6 +35,7 @@ from pydantic import BaseModel
 
 from petra_agent.food_measures import to_grams, unit_weight_for
 from petra_agent.log import get_logger
+from petra_agent.nutrition.matching import MIN_MATCH_CONFIDENCE
 from petra_agent.nutrition.staples import is_not_eaten, staple_macros
 from petra_agent.ports import (
     ChatMessage,
@@ -44,6 +52,11 @@ log = get_logger(__name__)
 
 Confidence = Literal["high", "medium", "low"]
 Source = Literal["usda", "openfoodfacts", "excluded", "unresolved"]
+Reason = Literal["no_quantity", "no_match", "low_confidence", "lookup_failed"]
+
+# Stored with every breakdown. Bump when the matching or the arithmetic
+# changes, so a backfill can find the rows an older calculation produced.
+CALCULATION = "grounded-v1"
 
 # A per-unit weight over a kilo is a unit error, not a large vegetable.
 MAX_GRAMS_EACH = 2000
@@ -75,6 +88,10 @@ class Provenance:
     matched_as: str | None = None
     fdc_id: int | None = None
     assumption: str | None = None
+    food_code: str | None = None
+    match_confidence: float | None = None
+    dataset_version: str | None = None
+    reason: Reason | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,6 +100,30 @@ class Breakdown:
     servings: int
     confidence: Confidence
     items: tuple[Provenance, ...]
+    calculation: str = CALCULATION
+
+    @property
+    def estimated(self) -> bool:
+        """Some ingredient contributed nothing it should have: the totals are a floor."""
+        return any(item.source == "unresolved" for item in self.items)
+
+    @property
+    def counted(self) -> int:
+        """Lines whose macros are in the totals."""
+        return sum(1 for item in self.items if item.source in ("usda", "openfoodfacts"))
+
+    @property
+    def datasets(self) -> tuple[str, ...]:
+        """Every dataset version the totals draw on, sorted."""
+        return tuple(
+            sorted(
+                {
+                    item.dataset_version
+                    for item in self.items
+                    if item.dataset_version and item.source in ("usda", "openfoodfacts")
+                }
+            )
+        )
 
 
 def js_round(value: float, dp: int = 0) -> float:
@@ -243,20 +284,33 @@ async def analyse(
             continue
         if quantity.grams is None:
             tally.unresolved += 1
-            tally.items.append(Provenance(line.name, None, "unresolved"))
+            tally.items.append(Provenance(line.name, None, "unresolved", reason="no_quantity"))
             continue
 
         match = staple_macros(line.name)
+        reason: Reason = "no_match"
         if match is None:
             try:
                 match = await foods.lookup(line.name)
             except LookupFailed:
                 log.warning("food lookup failed; line left unresolved")
-                match = None
-        if match is None:
+                reason = "lookup_failed"
+        if match is None or match.confidence < MIN_MATCH_CONFIDENCE:
             tally.unresolved += 1
+            # A rejected row stays visible: what was found, and how poorly it fit.
             tally.items.append(
-                Provenance(line.name, grams, "unresolved", assumption=quantity.assumption)
+                Provenance(
+                    line.name,
+                    grams,
+                    "unresolved",
+                    None if match is None else match.matched_as,
+                    None if match is None else match.fdc_id,
+                    quantity.assumption,
+                    None if match is None else match.food_code,
+                    None if match is None else match.confidence,
+                    None if match is None else match.dataset_version,
+                    reason if match is None else "low_confidence",
+                )
             )
             continue
 
@@ -265,7 +319,15 @@ async def analyse(
             tally.estimated += 1
         tally.items.append(
             Provenance(
-                line.name, grams, match.source, match.matched_as, match.fdc_id, quantity.assumption
+                line.name,
+                grams,
+                match.source,
+                match.matched_as,
+                match.fdc_id,
+                quantity.assumption,
+                match.food_code,
+                match.confidence,
+                match.dataset_version or None,
             )
         )
 

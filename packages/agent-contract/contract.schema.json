@@ -389,43 +389,56 @@
           ]
         },
         "nutrition": {
-          "type": "object",
-          "properties": {
-            "calories": {
-              "type": "number",
-              "minimum": 0
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "calories": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "protein": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "carbs": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "fat": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "fiber": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "sugar": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "sodium": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "estimated": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "calories",
+                "protein",
+                "carbs",
+                "fat"
+              ]
             },
-            "protein": {
-              "type": "number",
-              "minimum": 0
-            },
-            "carbs": {
-              "type": "number",
-              "minimum": 0
-            },
-            "fat": {
-              "type": "number",
-              "minimum": 0
-            },
-            "fiber": {
-              "type": "number",
-              "minimum": 0
-            },
-            "sugar": {
-              "type": "number",
-              "minimum": 0
-            },
-            "sodium": {
-              "type": "number",
-              "minimum": 0
+            {
+              "type": "null"
             }
-          },
-          "required": [
-            "calories",
-            "protein",
-            "carbs",
-            "fat"
           ]
+        },
+        "nutritionBreakdown": {
+          "$ref": "#/definitions/NutritionBreakdown"
         },
         "safetyNote": {
           "type": "string"
@@ -774,6 +787,18 @@
           "items": {
             "$ref": "#/definitions/NutritionProvenance"
           }
+        },
+        "estimated": {
+          "type": "boolean"
+        },
+        "calculation": {
+          "type": "string"
+        },
+        "datasets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [
@@ -853,6 +878,26 @@
         },
         "fdcId": {
           "type": "number"
+        },
+        "foodCode": {
+          "type": "string"
+        },
+        "matchConfidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "datasetVersion": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "no_quantity",
+            "no_match",
+            "low_confidence",
+            "lookup_failed"
+          ]
         },
         "assumption": {
           "type": "string"
@@ -962,6 +1007,54 @@
       },
       "required": [
         "items"
+      ]
+    },
+    "RecipeNutritionRequest": {
+      "type": "object",
+      "properties": {
+        "servings": {
+          "type": "integer",
+          "exclusiveMinimum": 0
+        },
+        "ingredients": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "amount": {
+                "type": "number"
+              },
+              "unit": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "amount",
+              "unit"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "servings",
+        "ingredients"
+      ],
+      "additionalProperties": false
+    },
+    "RecipeNutritionResponse": {
+      "type": "object",
+      "properties": {
+        "breakdown": {
+          "$ref": "#/definitions/NutritionBreakdown"
+        }
+      },
+      "required": [
+        "breakdown"
       ]
     },
     "RetrieveRequest": {

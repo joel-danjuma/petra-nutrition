@@ -136,15 +136,16 @@ model Recipe {
   updatedAt DateTime @updatedAt
 
   // Relations
-  createdBy       User?               @relation(fields: [createdById], references: [id], onDelete: SetNull)
-  ingredients     RecipeIngredient[]
-  instructions    RecipeInstruction[]
-  nutrition       RecipeNutrition?
-  embedding       RecipeEmbedding?
-  favorites       UserFavorite[]
-  ratings         UserRating[]
-  mealPlanMeals   MealPlanMeal[]
-  mealCompletions MealCompletion[]
+  createdBy           User?                      @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  ingredients         RecipeIngredient[]
+  instructions        RecipeInstruction[]
+  nutrition           RecipeNutrition?
+  nutritionProvenance RecipeNutritionProvenance?
+  embedding           RecipeEmbedding?
+  favorites           UserFavorite[]
+  ratings             UserRating[]
+  mealPlanMeals       MealPlanMeal[]
+  mealCompletions     MealCompletion[]
 
   @@map("recipes")
 }
@@ -188,8 +189,8 @@ model RecipeInstruction {
 /// this corpus size cosine in Node is sub-millisecond. `RetrievalService` is
 /// the only consumer, so swapping in pgvector later touches one file.
 model RecipeEmbedding {
-  id       String @id @default(uuid())
-  recipeId String @unique
+  id        String                      @id @default(uuid())
+  recipeId  String                      @unique
   /// A pgvector column, not a Float[].
   ///
   /// The array form worked at a few hundred recipes: the agent loaded every
@@ -207,7 +208,7 @@ model RecipeEmbedding {
   /// Which model produced this vector — vectors from different models are not
   /// comparable, so a model change must invalidate the whole table.
   model     String
-  updatedAt DateTime @updatedAt
+  updatedAt DateTime                    @updatedAt
 
   recipe Recipe @relation(fields: [recipeId], references: [id], onDelete: Cascade)
 
@@ -225,10 +226,40 @@ model RecipeNutrition {
   sugar    Float?
   sodium   Float? // in mg
 
+  // False only when the agent's grounded calculation matched every ingredient
+  // to a food-database row. True when it could not match one (the totals leave
+  // it out), and for every row of unknown origin: rows written before the
+  // grounded calculation were LLM estimates.
+  estimated Boolean @default(true)
+
   // Relations
   recipe Recipe @relation(fields: [recipeId], references: [id], onDelete: Cascade)
 
   @@map("recipe_nutrition")
+}
+
+// Where a recipe's nutrition came from, line by line. Separate from
+// RecipeNutrition so the many queries that include nutrition do not carry it.
+// Written with the nutrition, by enrichment and the nutrition backfill.
+model RecipeNutritionProvenance {
+  id          String   @id @default(uuid())
+  recipeId    String   @unique
+  // The agent's calculation version, e.g. "grounded-v1".
+  calculation String
+  // Every dataset version the totals draw on, e.g. "FDC SR Legacy 2019-04-01".
+  datasets    String[]
+  // Ingredient lines counted in the totals, and lines that could not be.
+  matched     Int
+  unmatched   Int
+  // One entry per ingredient line, as the agent returned it: food codes (fdcId,
+  // foodCode), matchedAs, matchConfidence, datasetVersion, grams, and a reason
+  // for each unmatched line.
+  items       Json
+  computedAt  DateTime @default(now())
+
+  recipe Recipe @relation(fields: [recipeId], references: [id], onDelete: Cascade)
+
+  @@map("recipe_nutrition_provenance")
 }
 
 // Pantry Management

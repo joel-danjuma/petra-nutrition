@@ -156,21 +156,12 @@ class Nutrition(BaseModel):
     fiber: Annotated[float | None, Field(ge=0.0)] = None
     sugar: Annotated[float | None, Field(ge=0.0)] = None
     sodium: Annotated[float | None, Field(ge=0.0)] = None
+    estimated: bool | None = None
 
 
 class StepTip(BaseModel):
     step: int
     tip: str
-
-
-class EnrichRecipeResponse(BaseModel):
-    prepTime: Annotated[int, Field(ge=0)]
-    cookTime: Annotated[int, Field(ge=0)]
-    difficulty: Difficulty
-    nutrition: Nutrition
-    safetyNote: str
-    zeroWasteNote: str
-    stepTips: list[StepTip]
 
 
 class Ingredient1(BaseModel):
@@ -257,12 +248,23 @@ class Source(StrEnum):
     unresolved = "unresolved"
 
 
+class Reason(StrEnum):
+    no_quantity = "no_quantity"
+    no_match = "no_match"
+    low_confidence = "low_confidence"
+    lookup_failed = "lookup_failed"
+
+
 class NutritionProvenance(BaseModel):
     ingredient: str
     grams: Grams | None
     source: Source
     matchedAs: str | None = None
     fdcId: float | None = None
+    foodCode: str | None = None
+    matchConfidence: Annotated[float | None, Field(ge=0.0, le=1.0)] = None
+    datasetVersion: str | None = None
+    reason: Reason | None = None
     assumption: str | None = None
 
 
@@ -295,6 +297,23 @@ class ReceiptRequest(BaseModel):
 class ReceiptResponse(BaseModel):
     items: list[ReceiptItem]
     store: str | None = None
+
+
+class Ingredient2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    name: str
+    amount: float
+    unit: str
+
+
+class RecipeNutritionRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    servings: Annotated[int, Field(gt=0)]
+    ingredients: list[Ingredient2]
 
 
 class RetrieveRequest(BaseModel):
@@ -426,6 +445,13 @@ class NutritionBreakdown(BaseModel):
     servings: Annotated[float, Field(gt=0.0)]
     confidence: Confidence
     items: list[NutritionProvenance]
+    estimated: bool | None = None
+    calculation: str | None = None
+    datasets: list[str] | None = None
+
+
+class RecipeNutritionResponse(BaseModel):
+    breakdown: NutritionBreakdown
 
 
 class RetrieveResponse(BaseModel):
@@ -450,6 +476,17 @@ class ChatResponse(BaseModel):
     nutrition: NutritionBreakdown | None = None
     assumptions: list[str] = []
     compromises: list[str] = []
+
+
+class EnrichRecipeResponse(BaseModel):
+    prepTime: Annotated[int, Field(ge=0)]
+    cookTime: Annotated[int, Field(ge=0)]
+    difficulty: Difficulty
+    nutrition: Nutrition | None
+    nutritionBreakdown: NutritionBreakdown | None = None
+    safetyNote: str
+    zeroWasteNote: str
+    stepTips: list[StepTip]
 
 
 class StreamEvent2(BaseModel):

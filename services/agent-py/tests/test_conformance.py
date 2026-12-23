@@ -110,6 +110,15 @@ ROUTES = [
     ),
     Route(
         "POST",
+        "/v1/recipes/nutrition",
+        "RecipeNutritionRequest",
+        contract.RecipeNutritionRequest(
+            servings=2, ingredients=[contract.Ingredient2(name="leek", amount=2, unit="")]
+        ),
+        "RecipeNutritionResponse",
+    ),
+    Route(
+        "POST",
         "/v1/vision/pantry-items",
         "VisionRequest",
         contract.VisionRequest(image=PNG, context="fresh_produce"),
@@ -147,6 +156,7 @@ IMPLEMENTED = {
     "/v1/chat/stream",
     "/v1/recipes/retrieve",
     "/v1/recipes/enrich",
+    "/v1/recipes/nutrition",
     "/v1/meal-plans/generate",
     "/v1/vision/pantry-items",
     "/v1/vision/receipt",

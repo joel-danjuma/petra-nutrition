@@ -18,6 +18,9 @@ def _m(calories: float, protein: float, carbs: float, fat: float, **more: float)
     return FoodMacros(calories, protein, carbs, fat, **more)
 
 
+# Bump when a figure below changes, so stored provenance says which table it used.
+STAPLES_VERSION = "Petra staples v1 (USDA SR Legacy figures)"
+
 STAPLE_MACROS: dict[str, tuple[FoodMacros, str]] = {
     "olive oil": (_m(884, 0, 0, 100), "Oil, olive, salad or cooking"),
     "vegetable oil": (_m(884, 0, 0, 100), "Oil, vegetable"),
@@ -73,7 +76,14 @@ def staple_macros(name: str) -> FoodMatch | None:
     )
     if row is None:
         return None
-    return FoodMatch(macros=row[0], source="usda", matched_as=row[1])
+    # A curated identity, not a search hit: full confidence by construction.
+    return FoodMatch(
+        macros=row[0],
+        source="usda",
+        matched_as=row[1],
+        confidence=1.0,
+        dataset_version=STAPLES_VERSION,
+    )
 
 
 _NOT_EATEN = re.compile(r"^\s*(cold |hot |boiling |warm |filtered |tap )?water\s*$", re.IGNORECASE)
