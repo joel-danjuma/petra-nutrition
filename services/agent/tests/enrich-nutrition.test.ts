@@ -67,8 +67,8 @@ describe('enrichment nutrition', () => {
     expect(model.promptText).toMatch(/200 g linguine/);
 
     // The same figure the nutrition node's hand-calculation test asserts.
-    expect(result.nutrition.calories).toBe(748);
-    expect(result.nutrition.protein).toBeCloseTo(53.7, 1);
+    expect(result.nutrition?.calories).toBe(748);
+    expect(result.nutrition?.protein).toBeCloseTo(53.7, 1);
     // Everything else the model produced is untouched.
     expect(result.prepTime).toBe(10);
     expect(result.safetyNote).toMatch(/74C/);
@@ -81,7 +81,7 @@ describe('enrichment nutrition', () => {
 
     const result = await enrichRecipe(recipe);
 
-    expect(result.nutrition.calories).toBe(410);
+    expect(result.nutrition?.calories).toBe(410);
   });
 
   it('still enriches when the nutrition lookup throws', async () => {
@@ -94,7 +94,7 @@ describe('enrichment nutrition', () => {
 
     const result = await enrichRecipe(recipe);
 
-    expect(result.nutrition.calories).toBe(410);
+    expect(result.nutrition?.calories).toBe(410);
     expect(result.difficulty).toBe('EASY');
   });
 });
