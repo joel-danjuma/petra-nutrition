@@ -12,7 +12,7 @@ from petra_agent.adapters.retry_policy import (
     should_retry,
 )
 
-REQUEST = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+REQUEST = httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions")
 
 
 @pytest.mark.parametrize(

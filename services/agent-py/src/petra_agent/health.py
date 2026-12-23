@@ -43,7 +43,7 @@ async def health(request: Request) -> JSONResponse:
         ),
         llm=(
             contract.Llm.configured
-            if current.settings.groq_api_key.get_secret_value()
+            if current.settings.openrouter_api_key.get_secret_value()
             else contract.Llm.missing
         ),
         embeddings=current.embeddings,

@@ -13,13 +13,13 @@ network.
                                      │                                      │
                                      ├── Postgres (all data, all migrations)◄┤ reads recipes,
                                      └── Redis                               │ owns recipe_embedding
-                                                                             └── Groq, Gemini, USDA FDC
+                                                                             └── OpenRouter, Gemini, USDA FDC
 ```
 
 | Service | Path | Stack | Owns |
 |---|---|---|---|
 | **API gateway** | `services/api` | Express, TypeScript, Prisma | Auth, every table and migration, JWT/SMTP/Stripe secrets |
-| **Agent** | `services/agent-py` | Python 3.12, FastAPI, LangGraph | Prompts, model choice, hybrid retrieval, the embedding index, vision; the only holder of `GROQ_API_KEY` and `GEMINI_API_KEY` |
+| **Agent** | `services/agent-py` | Python 3.12, FastAPI, LangGraph | Prompts, model choice, hybrid retrieval, the embedding index, vision; the only holder of `OPENROUTER_API_KEY` and `GEMINI_API_KEY` |
 | **Web** | `apps/web` | Next.js 14 App Router | The web UI |
 | **Mobile** | `apps/mobile` | React Native, Expo | The mobile UI (coming soon) |
 
@@ -214,7 +214,7 @@ npm run db:seed          # Seed database with sample data
 - **Database**: PostgreSQL with Prisma ORM
 - **Cache**: Redis
 - **Authentication**: JWT with refresh tokens
-- **AI Integration**: GroqAPI (Llama 3), Gemini Pro Vision
+- **AI Integration**: OpenRouter (any vendor's chat model), Gemini vision
 - **Email**: Nodemailer
 - **File Upload**: Multer with Sharp for image processing
 
@@ -280,12 +280,11 @@ Read by `petra-agent serve` (`pnpm run dev:agent`) and `petra-agent index`
 # recipe_embeddings only.
 AGENT_DATABASE_URL="postgresql://username:password@localhost:5432/petra_ai"
 
-# Model providers. Availability is per-account; check what a key can reach:
-#   curl https://api.groq.com/openai/v1/models -H "Authorization: Bearer $GROQ_API_KEY"
-GROQ_API_KEY="your-groq-api-key"
+# Model providers. The two models can be any id from https://openrouter.ai/models.
+OPENROUTER_API_KEY="your-openrouter-api-key"
 GEMINI_API_KEY="your-gemini-api-key"   # GOOGLE_AI_API_KEY is also accepted
-GROQ_MODEL_FAST="openai/gpt-oss-20b"
-GROQ_MODEL_SMART="openai/gpt-oss-120b"
+OPENROUTER_MODEL_FAST="openai/gpt-oss-20b"     # chat, recipe enrichment
+OPENROUTER_MODEL_SMART="openai/gpt-oss-120b"   # meal plans
 
 INTERNAL_API_KEY=""   # must match the API's
 
@@ -317,8 +316,12 @@ NEXT_PUBLIC_WEB_URL="http://localhost:3000"
 
 ### AI Service Setup
 
-1. **Groq**: Sign up at [console.groq.com](https://console.groq.com). Serves chat,
-   the router, and recipe composition.
+1. **OpenRouter**: Create a key at
+   [openrouter.ai/settings/keys](https://openrouter.ai/settings/keys), add credit,
+   and set a spending limit on it. Serves chat, meal plans and enrichment. Requests
+   only go to providers that do not store prompts, because prompts carry allergies.
+   To choose a model on quality, safety and cost, see
+   [Comparing models](services/agent-py/evals/README.md#comparing-models).
 2. **Gemini Pro Vision**: Get an API key from
    [Google AI Studio](https://makersuite.google.com/app/apikey). Pantry photo scan.
 3. **USDA FoodData Central**: Free key from
