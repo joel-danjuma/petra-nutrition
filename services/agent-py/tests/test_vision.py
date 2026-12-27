@@ -1,4 +1,4 @@
-"""Vision (spec 3.6, 3.7): images, the pantry item, the receipt rules, and the Gemini adapter."""
+"""Vision (spec 3.6, 3.7): images, the pantry item and the receipt rules."""
 
 import base64
 import json
@@ -8,15 +8,7 @@ import pytest
 
 from fakes import FakeVisionModel
 from harness import AUTHED, app_with, capture_logs, serve
-from petra_agent.adapters.gemini import (
-    DEFAULT_MODEL,
-    DENIED,
-    FAILED,
-    NOT_CONFIGURED,
-    RATE_LIMITED,
-    GeminiVision,
-)
-from petra_agent.ports import Image, ProviderUnavailable, RateLimited
+from petra_agent.ports import Image
 from petra_agent.structured import StructuredOutputError
 from petra_agent.vision import (
     ImageError,
@@ -223,121 +215,3 @@ async def test_a_bad_image_is_a_400_before_any_model_call() -> None:
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "INVALID_IMAGE"
     assert vision.calls == []
-
-
-# ---------------------------------------------------------------- the Gemini adapter
-
-
-class FakeModels:
-    def __init__(self, outcome: Any) -> None:
-        self.outcome = outcome
-        self.calls: list[dict[str, Any]] = []
-
-    async def generate_content(self, **kwargs: Any) -> Any:
-        self.calls.append(kwargs)
-        if isinstance(self.outcome, BaseException):
-            raise self.outcome
-        return self.outcome
-
-
-class FakeAio:
-    def __init__(self, models: FakeModels) -> None:
-        self.models = models
-        self.closed = False
-
-    async def aclose(self) -> None:
-        self.closed = True
-
-
-class FakeClient:
-    def __init__(self, outcome: Any) -> None:
-        self.aio = FakeAio(FakeModels(outcome))
-        self.made: list[tuple[str, int]] = []
-
-
-def adapter(
-    outcome: Any, *, api_key: str | None = "AIza-test-key"
-) -> tuple[GeminiVision, FakeClient]:
-    fake = FakeClient(outcome)
-
-    def make(key: str, timeout_ms: int) -> Any:
-        fake.made.append((key, timeout_ms))
-        return fake
-
-    return GeminiVision(api_key=api_key, client=make, timeout_s=30), fake
-
-
-class Response:
-    def __init__(self, text: str | None) -> None:
-        self.text = text
-        self.model_version = "gemini-3.5-flash-lite-001"
-        self.usage_metadata = type("U", (), {"total_token_count": 321})()
-
-
-async def test_the_request_uses_the_pinned_model_json_output_and_no_sampling_parameters() -> None:
-    vision, fake = adapter(Response('{"name": "x"}'))
-
-    completion = await vision.read("receipt", IMAGE, "Read it.", schema={"type": "object"})
-
-    [call] = fake.aio.models.calls
-    assert call["model"] == DEFAULT_MODEL == "gemini-3.5-flash-lite"
-    prompt, part = call["contents"]
-    assert prompt == "Read it." and part.inline_data.mime_type == "image/png"
-    config = call["config"]
-    assert (config.response_mime_type, config.max_output_tokens) == ("application/json", 4096)
-    assert config.response_json_schema == {"type": "object"}
-    assert (config.temperature, config.top_p, config.top_k) == (None, None, None)
-    assert (completion.text, completion.model, completion.tokens_used) == (
-        '{"name": "x"}',
-        "gemini-3.5-flash-lite-001",
-        321,
-    )
-    assert fake.made == [("AIza-test-key", 30000)]
-
-
-async def test_without_a_key_it_says_so_and_makes_no_client() -> None:
-    vision, fake = adapter(Response("{}"), api_key=None)
-
-    with pytest.raises(ProviderUnavailable, match=NOT_CONFIGURED):
-        await vision.read("pantry_item", IMAGE, "x")
-
-    assert fake.made == []
-
-
-@pytest.mark.parametrize(
-    ("code", "error", "message"),
-    [
-        (429, RateLimited, RATE_LIMITED),
-        (403, ProviderUnavailable, DENIED),
-        (500, ProviderUnavailable, FAILED),
-    ],
-)
-async def test_api_errors_map_to_the_references_messages_and_never_log_the_key(
-    code: int, error: type[Exception], message: str
-) -> None:
-    from google.genai import errors
-
-    vision, _ = adapter(errors.APIError(code, {"error": {"message": "key=AIza-test-key"}}))
-
-    with capture_logs() as logs, pytest.raises(error, match=message):
-        await vision.read("pantry_item", IMAGE, "x")
-
-    assert [e["status"] for e in logs if e["event"] == "gemini call failed"] == [code]
-    assert "AIza-test-key" not in repr(logs)
-
-
-async def test_a_transport_failure_or_an_empty_answer_is_unavailable() -> None:
-    for outcome in (TimeoutError("slow"), Response(None)):
-        vision, _ = adapter(outcome)
-        with pytest.raises(ProviderUnavailable, match=FAILED):
-            await vision.read("pantry_item", IMAGE, "x")
-
-
-async def test_closing_closes_the_client_only_once_it_exists() -> None:
-    vision, fake = adapter(Response("{}"))
-    await vision.aclose()
-    assert not fake.aio.closed
-
-    await vision.read("pantry_item", IMAGE, "x")
-    await vision.aclose()
-    assert fake.aio.closed

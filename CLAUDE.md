@@ -336,8 +336,8 @@ the process handling passwords and tokens holds no model provider credentials.
 - `TRANSFORMERS_CACHE` — where the ~90MB MiniLM model is cached
 
 `services/agent-py/.env` (the Python agent, which the API uses) is the same except
-that chat goes through OpenRouter: `OPENROUTER_API_KEY`, `OPENROUTER_MODEL_FAST` and
-`OPENROUTER_MODEL_SMART` replace the `GROQ_*` keys. Compare models with
+that every model goes through OpenRouter: `OPENROUTER_API_KEY` and
+`OPENROUTER_MODEL_FAST` / `_SMART` / `_VISION` replace the `GROQ_*` and Gemini keys. Compare models with
 `petra-agent eval models` (`services/agent-py/evals/README.md`).
 
 Both services validate their configuration at boot and refuse to start rather

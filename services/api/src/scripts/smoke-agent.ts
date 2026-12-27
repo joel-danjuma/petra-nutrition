@@ -16,8 +16,8 @@
  *   3. allergy chat  — a peanut-allergic user asks for satay; nothing the reply
  *                      recommends or composes may contain peanut
  *   4. retrieval     — a semantic query returns recipes, none with peanut
- *   5. pantry scan   — the photo is recognised as a food item (needs --image
- *                      or a GEMINI key on the agent; skipped without --image)
+ *   5. pantry scan   — the photo is recognised as a food item
+ *                      (skipped without --image)
  *
  * Exits 0 when every check passes, 1 otherwise. It reads the recipe tables to
  * verify allergens and writes nothing.

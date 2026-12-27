@@ -111,8 +111,7 @@ failure is a 503; nothing unvalidated is returned. Each response logs its
   × slots, library recipes offered by id, and every meal checked in code
   against the cook's allergies and diet before the plan leaves.
 - `POST /v1/vision/pantry-items` and `/v1/vision/receipt` (`vision.py`,
-  `adapters/gemini.py`, spec §3.6–3.7): Gemini through the `google-genai`
-  SDK, the image type sniffed from its bytes, JSON output against a schema.
-  `GEMINI_VISION_MODEL` defaults to `gemini-3.5-flash-lite` (stable, image
-  input, the lowest-cost current model); `GEMINI_TIMEOUT_SECONDS` to 30.
-  Without `GEMINI_API_KEY` both routes answer 503.
+  `OpenRouterVision` in `adapters/openrouter.py`, spec §3.6–3.7): the image
+  type sniffed from its bytes, JSON output against a schema.
+  `OPENROUTER_MODEL_VISION` defaults to `google/gemini-3.5-flash-lite` and must
+  be a model that accepts images; `OPENROUTER_VISION_TIMEOUT_SECONDS` to 30.

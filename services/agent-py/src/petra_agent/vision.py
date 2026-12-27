@@ -31,7 +31,8 @@ from petra_agent.structured import Ask, Repair, structured
 
 log = get_logger(__name__)
 
-# Gemini's inline limit is 20 MB for the whole request; leave room for the prompt.
+# The default model's inline limit is 20 MB for the whole request; leave room for
+# the prompt and base64.
 MAX_IMAGE_BYTES = 15 * 1024 * 1024
 
 CATEGORIES = frozenset(
