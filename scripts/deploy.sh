@@ -254,7 +254,7 @@ verify_deployment() {
     local health_endpoints=()
     if [[ "$ENVIRONMENT" != "development" ]]; then
         health_endpoints=(
-            "http://127.0.0.1:3001/health"
+            "http://$(compose port api 3001)/health"
             "http://127.0.0.1:3000/api/health"
         )
     fi

@@ -159,6 +159,29 @@ One Linux server running the whole stack with Docker Compose. Use at least
    The last line drops links to development users, who do not exist in
    production.
 
+#### Beside other sites, with the web app on Netlify
+
+When the server already runs a web server on ports 80 and 443, start only the
+backend and let Netlify serve the web app. Do not use `deploy.sh` here: it also
+starts Caddy and the web container.
+
+1. In `docker/.env`, leave `SITE_ADDRESS` unset, set `CORS_ORIGINS` and
+   `NEXT_PUBLIC_WEB_URL` to the web app's address, and set `API_PORT` if 3001 is
+   taken.
+2. Build and start the API with what it depends on (Postgres, Redis, the
+   migrations and the agent):
+   ```bash
+   docker compose -f docker/docker-compose.yml build api
+   docker compose -f docker/docker-compose.yml build agent
+   docker compose -f docker/docker-compose.yml up -d api
+   ```
+3. Proxy the API's domain to `127.0.0.1:API_PORT` from the existing web server.
+   Turn response buffering off, or chat replies arrive all at once.
+4. In Netlify, import the repository with the package directory `apps/web`. The
+   build settings are in `apps/web/netlify.toml`. Set `NEXT_PUBLIC_API_URL`
+   (ending in `/api`) and `NEXT_PUBLIC_WEB_URL`, and redeploy after changing
+   either.
+
 Only Caddy (ports 80 and 443) is public. The API and web ports are bound to the
 server's loopback address; Postgres, Redis and the agent publish none.
 
