@@ -93,7 +93,7 @@ services:
       PORT: 3001
     # Loopback only, for checks on the server itself. Caddy is the way in.
     ports:
-      - "127.0.0.1:3001:3001"
+      - "127.0.0.1:${API_PORT:-3001}:3001"
     depends_on:
       migrate:
         condition: service_completed_successfully

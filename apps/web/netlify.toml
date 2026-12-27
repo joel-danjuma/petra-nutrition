@@ -1,0 +1,13 @@
+# Netlify build for the web app. In Netlify, leave the base directory empty and
+# set the package directory to apps/web, so pnpm installs from the repository
+# root. Paths here are relative to that root.
+#
+# NEXT_PUBLIC_API_URL and NEXT_PUBLIC_WEB_URL are set in Netlify, not here.
+# Next.js writes them into the browser bundle, so redeploy after changing them.
+[build]
+  command = "pnpm --filter @petra/web run build"
+  publish = "apps/web/.next"
+
+[build.environment]
+  # pnpm 11 (see packageManager in package.json) needs Node 22.
+  NODE_VERSION = "22"
