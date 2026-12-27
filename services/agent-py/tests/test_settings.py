@@ -9,7 +9,7 @@ from petra_agent.settings import Settings
 @pytest.fixture
 def env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     monkeypatch.setenv("DATABASE_URL", "postgresql://agent:pw@db:5432/petra")
-    monkeypatch.setenv("GROQ_API_KEY", "gsk_test")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
     return monkeypatch
 
 
@@ -22,8 +22,8 @@ def test_defaults_match_the_typescript_agent(env: pytest.MonkeyPatch) -> None:
 
     assert settings.node_env == "development"
     assert settings.port == 3002
-    assert settings.groq_model_fast == "openai/gpt-oss-20b"
-    assert settings.groq_model_smart == "openai/gpt-oss-120b"
+    assert settings.openrouter_model_fast == "openai/gpt-oss-20b"
+    assert settings.openrouter_model_smart == "openai/gpt-oss-120b"
     assert settings.graph_state_ttl_seconds == 3600
     assert settings.recipe_overflow_enabled is False
     assert settings.transformers_cache == "./.model-cache"
@@ -46,10 +46,10 @@ def test_the_agent_specific_names_win_over_the_shared_ones(env: pytest.MonkeyPat
     assert settings.gemini_api_key.get_secret_value() == "google-key"
 
 
-def test_a_missing_groq_key_refuses_to_boot(env: pytest.MonkeyPatch) -> None:
-    env.delenv("GROQ_API_KEY")
+def test_a_missing_openrouter_key_refuses_to_boot(env: pytest.MonkeyPatch) -> None:
+    env.delenv("OPENROUTER_API_KEY")
 
-    with pytest.raises(ValidationError, match="GROQ_API_KEY"):
+    with pytest.raises(ValidationError, match="OPENROUTER_API_KEY"):
         load()
 
 
@@ -87,7 +87,7 @@ def test_secrets_never_appear_in_the_repr(env: pytest.MonkeyPatch) -> None:
 
     shown = repr(load())
 
-    assert "gsk_test" not in shown
+    assert "sk-or-test" not in shown
     assert "internal-secret" not in shown
     assert "pw@" not in shown
 
@@ -100,38 +100,40 @@ def test_warnings_name_the_missing_optional_services(env: pytest.MonkeyPatch) ->
     assert any("INTERNAL_API_KEY" in w for w in warnings)
 
 
-def test_groq_transport_defaults(env: pytest.MonkeyPatch) -> None:
+def test_openrouter_transport_defaults(env: pytest.MonkeyPatch) -> None:
     settings = load()
 
-    assert settings.groq_base_url == "https://api.groq.com/openai/v1"
-    assert settings.groq_connect_timeout_seconds == 5.0
+    assert settings.openrouter_base_url == "https://openrouter.ai/api/v1"
+    assert settings.openrouter_connect_timeout_seconds == 5.0
     # Under the API's 60 s chat timeout, so the agent answers before the caller gives up.
-    assert settings.groq_read_timeout_seconds == 45.0
-    assert settings.groq_max_attempts == 3
+    assert settings.openrouter_read_timeout_seconds == 45.0
+    assert settings.openrouter_max_attempts == 3
 
 
-def test_groq_transport_is_configurable(env: pytest.MonkeyPatch) -> None:
-    env.setenv("GROQ_CONNECT_TIMEOUT_SECONDS", "2.5")
-    env.setenv("GROQ_READ_TIMEOUT_SECONDS", "20")
-    env.setenv("GROQ_MAX_ATTEMPTS", "1")
+def test_openrouter_transport_is_configurable(env: pytest.MonkeyPatch) -> None:
+    env.setenv("OPENROUTER_CONNECT_TIMEOUT_SECONDS", "2.5")
+    env.setenv("OPENROUTER_READ_TIMEOUT_SECONDS", "20")
+    env.setenv("OPENROUTER_MAX_ATTEMPTS", "1")
 
     settings = load()
 
-    assert settings.groq_connect_timeout_seconds == 2.5
-    assert settings.groq_read_timeout_seconds == 20.0
-    assert settings.groq_max_attempts == 1
+    assert settings.openrouter_connect_timeout_seconds == 2.5
+    assert settings.openrouter_read_timeout_seconds == 20.0
+    assert settings.openrouter_max_attempts == 1
 
 
 @pytest.mark.parametrize(
     ("name", "value"),
     [
-        ("GROQ_CONNECT_TIMEOUT_SECONDS", "0"),
-        ("GROQ_READ_TIMEOUT_SECONDS", "-1"),
-        ("GROQ_MAX_ATTEMPTS", "0"),
-        ("GROQ_MAX_ATTEMPTS", "6"),
+        ("OPENROUTER_CONNECT_TIMEOUT_SECONDS", "0"),
+        ("OPENROUTER_READ_TIMEOUT_SECONDS", "-1"),
+        ("OPENROUTER_MAX_ATTEMPTS", "0"),
+        ("OPENROUTER_MAX_ATTEMPTS", "6"),
     ],
 )
-def test_groq_transport_rejects_nonsense(env: pytest.MonkeyPatch, name: str, value: str) -> None:
+def test_openrouter_transport_rejects_nonsense(
+    env: pytest.MonkeyPatch, name: str, value: str
+) -> None:
     env.setenv(name, value)
 
     with pytest.raises(ValidationError):

@@ -5,6 +5,7 @@
     petra-agent draft-retrieval-queries [--count N] [--seed N] [--out PATH] [--model ID] [--force]
     petra-agent eval retrieval --config NAME [--dataset PATH] [--out-dir DIR]
     petra-agent eval nutrition [--dataset PATH] [--out-dir DIR] [--preview]
+    petra-agent eval models [--model ID ...] [--judge ID] [--repeat N] [--max-cost USD]
 
 ``index`` exits 0 when the index is current, 1 when the run failed (every
 batch written before the failure stays written, and rerunning resumes).
@@ -17,7 +18,9 @@ bad configuration, or a dataset with no labelled cases. ``serve`` runs until
 stopped and exits 2 for bad configuration, before it binds a port. ``eval
 nutrition`` exits 0 with the report written, 1 when the run failed, 2 for bad
 configuration, an unreadable dataset, or no hand-checked cases without
-``--preview``.
+``--preview``. ``eval models`` exits 0 with the report written, 1 when the run
+failed or no model answered anything, 2 for bad configuration or an unreadable
+dataset.
 """
 
 import argparse
@@ -41,13 +44,13 @@ from pydantic import ValidationError
 from petra_agent.adapters.cache import MemoryCache
 from petra_agent.adapters.cross_encoder import CrossEncoderReranker
 from petra_agent.adapters.food_database import FdcOffFoodDatabase
-from petra_agent.adapters.groq import GroqModels
+from petra_agent.adapters.openrouter import OpenRouterModels
 from petra_agent.adapters.pg_retriever import PgRetriever
 from petra_agent.adapters.pg_seed_recipes import PgSeedRecipes
 from petra_agent.adapters.postgres_index import PostgresEmbeddingIndex
 from petra_agent.adapters.sentence_transformer import SentenceTransformerEmbedder
 from petra_agent.app import create_app
-from petra_agent.evals import nutrition_eval
+from petra_agent.evals import model_eval, nutrition_eval
 from petra_agent.evals.draft_retrieval import (
     DEFAULT_COUNT,
     SeedRecipeSource,
@@ -120,7 +123,7 @@ async def open_drafting(
     await pool.open(wait=True, timeout=10)
     try:
         async with httpx.AsyncClient() as http:
-            yield PgSeedRecipes(pool), GroqModels(settings, http)
+            yield PgSeedRecipes(pool), OpenRouterModels(settings, http)
     finally:
         await pool.close()
 
@@ -176,7 +179,34 @@ async def open_nutrition_eval(
     # An in-process cache: an eval run should not read or warm production's.
     key = None if settings.fdc_api_key is None else settings.fdc_api_key.get_secret_value()
     async with httpx.AsyncClient() as http:
-        yield GroqModels(settings, http), FdcOffFoodDatabase(http, MemoryCache(), fdc_api_key=key)
+        yield (
+            OpenRouterModels(settings, http),
+            FdcOffFoodDatabase(http, MemoryCache(), fdc_api_key=key),
+        )
+
+
+ModelEvalOpener = Callable[[Settings], AbstractAsyncContextManager[ModelProvider]]
+DEFAULT_MODEL_DATASET = Path("evals/datasets/models.json")
+# What Petra runs today (the first two), then small, current models from other
+# vendors at a similar price. Ids and prices: https://openrouter.ai/models
+DEFAULT_CANDIDATES = (
+    "openai/gpt-oss-20b",
+    "openai/gpt-oss-120b",
+    "openai/gpt-6-luna",
+    "anthropic/claude-haiku-5.5",
+    "google/gemini-3.1-flash-lite",
+    "deepseek/deepseek-v4.1-flash-1214",
+    "qwen/qwen4-35b-a3b",
+    "mistralai/mistral-5-flash",
+    "z-ai/glm-5.3-flash",
+)
+DEFAULT_JUDGE = "anthropic/claude-sonnet-5.6"
+
+
+@asynccontextmanager
+async def open_model_eval(settings: Settings) -> AsyncIterator[ModelProvider]:
+    async with httpx.AsyncClient() as http:
+        yield OpenRouterModels(settings, http)
 
 
 def serve_embedder(settings: Settings) -> Embedder:
@@ -196,6 +226,13 @@ def _positive(value: str) -> int:
     if number < 1:
         raise argparse.ArgumentTypeError("must be at least 1")
     return number
+
+
+def _dollars(value: str) -> float:
+    amount = float(value)
+    if not 0 < amount < float("inf"):
+        raise argparse.ArgumentTypeError("must be more than 0")
+    return amount
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -235,7 +272,7 @@ def _parser() -> argparse.ArgumentParser:
         description=(
             "Draft candidate queries from the public recipes, split evenly across "
             "pantry, lexical and semantic, each with a random pantry, allergies and "
-            "diet. Nothing is marked relevant. Needs DATABASE_URL and GROQ_API_KEY."
+            "diet. Nothing is marked relevant. Needs DATABASE_URL and OPENROUTER_API_KEY."
         ),
     )
     draft.add_argument("--count", type=_positive, default=DEFAULT_COUNT, help="queries to draft")
@@ -273,7 +310,7 @@ def _parser() -> argparse.ArgumentParser:
             "LLM estimate) and run the grounded calculation, then write "
             "<date>-nutrition.json and .md: MAE per macro for both and the worst cases. "
             "--preview runs without checked values and reports how far the two disagree. "
-            "Needs GROQ_API_KEY; FDC_API_KEY for USDA matches."
+            "Needs OPENROUTER_API_KEY; FDC_API_KEY for USDA matches."
         ),
     )
     nutrition.add_argument(
@@ -283,6 +320,33 @@ def _parser() -> argparse.ArgumentParser:
     nutrition.add_argument(
         "--preview", action="store_true", help="no checked values needed; LLM vs grounded only"
     )
+
+    models = suites.add_parser(
+        "models",
+        help="compare models on quality, safety, speed and cost",
+        description=(
+            "Run every case through the production chat, meal-plan and enrich code once "
+            "per candidate, have a judge model grade the replies blind, and write "
+            "<date>-models.json and .md with a recommendation per tier. Costs real money: "
+            "it stops starting new cases at --max-cost. Needs OPENROUTER_API_KEY."
+        ),
+    )
+    models.add_argument(
+        "--model",
+        action="append",
+        dest="models",
+        metavar="ID",
+        help="an OpenRouter model id; repeat for more. Default: " + ", ".join(DEFAULT_CANDIDATES),
+    )
+    models.add_argument("--judge", default=DEFAULT_JUDGE, help="the model that grades")
+    models.add_argument(
+        "--repeat", type=_positive, default=1, help="runs per case; more is steadier and dearer"
+    )
+    models.add_argument(
+        "--max-cost", type=_dollars, default=2.0, metavar="USD", help="spending limit"
+    )
+    models.add_argument("--dataset", type=Path, default=DEFAULT_MODEL_DATASET, help="cases (JSON)")
+    models.add_argument("--out-dir", type=Path, default=DEFAULT_RESULTS, help="results folder")
     return parser
 
 
@@ -315,6 +379,7 @@ def main(
     open_drafting: DraftingOpener = open_drafting,
     open_eval: EvalOpener = open_eval,
     open_nutrition_eval: NutritionEvalOpener = open_nutrition_eval,
+    open_model_eval: ModelEvalOpener = open_model_eval,
     today: Callable[[], date] = lambda: datetime.now(UTC).date(),
     run_server: ServerRunner = run_uvicorn,
     make_serve_embedder: ServeEmbedderFactory = serve_embedder,
@@ -326,6 +391,8 @@ def main(
         return _draft(args, open_drafting)
     if args.command == "eval" and args.suite == "nutrition":
         return _eval_nutrition(args, open_nutrition_eval, today())
+    if args.command == "eval" and args.suite == "models":
+        return _eval_models(args, open_model_eval, today())
     if args.command == "eval":
         return _eval_retrieval(args, open_eval, today())
     return _index(args, open_index, make_embedder)
@@ -397,7 +464,7 @@ def _draft(args: argparse.Namespace, open_drafting: DraftingOpener) -> int:
         return 2
 
     configure_logging(settings.log_level)
-    model = args.model or settings.groq_model_fast
+    model = args.model or settings.openrouter_model_fast
 
     async def run() -> int:
         async with open_drafting(settings) as (source, models):
@@ -474,6 +541,59 @@ def _eval_nutrition(
         return 1
     print(md_path.read_text())
     log.info("nutrition eval written", json=str(json_path), markdown=str(md_path))
+    return 0
+
+
+def _eval_models(args: argparse.Namespace, open_eval: ModelEvalOpener, run_date: date) -> int:
+    path: Path = args.dataset
+    try:
+        dataset = model_eval.load_dataset(path)
+    except (OSError, model_eval.ModelDatasetError) as error:
+        print(f"petra-agent: cannot read the dataset: {error}", file=sys.stderr)
+        return 2
+    try:
+        settings = Settings()
+    except ValidationError as error:
+        print(f"petra-agent: invalid configuration\n{error}", file=sys.stderr)
+        return 2
+
+    configure_logging(settings.log_level)
+    candidates = list(dict.fromkeys(args.models or DEFAULT_CANDIDATES))
+
+    async def run() -> model_eval.Run:
+        async with open_eval(settings) as models:
+            return await model_eval.evaluate(
+                dataset,
+                candidates,
+                models,
+                judge=args.judge,
+                repeat=args.repeat,
+                max_cost_usd=args.max_cost,
+            )
+
+    try:
+        finished = asyncio.run(run())
+    except Exception:
+        log.exception("model eval failed")
+        return 1
+    if not any(r.reply is not None for r in finished.results):
+        # A bad key or an empty balance fails every call; a report of that is noise.
+        print(
+            "petra-agent: no model answered anything; check OPENROUTER_API_KEY and its credit",
+            file=sys.stderr,
+        )
+        return 1
+    json_path, md_path = model_eval.write_report(
+        args.out_dir,
+        finished,
+        judge=args.judge,
+        repeat=args.repeat,
+        run_date=run_date,
+        dataset=path,
+        digest=model_eval.dataset_digest(path),
+    )
+    print(md_path.read_text())
+    log.info("model eval written", json=str(json_path), markdown=str(md_path))
     return 0
 
 

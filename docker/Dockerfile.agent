@@ -1,7 +1,7 @@
 # Petra agent service (services/agent-py).
 #
 # Chat orchestration, hybrid recipe retrieval, the local embedding model and
-# vision. This is the only image that carries GROQ_API_KEY and GEMINI_API_KEY,
+# vision. This is the only image that carries OPENROUTER_API_KEY and GEMINI_API_KEY,
 # and it is never published through the reverse proxy.
 #
 # Built from the repository root (context: ..), like the api and web images.

@@ -76,7 +76,8 @@ framework-free.
   moves.
 - **Model routing** (role to tier, temperature, tokens, reasoning, JSON mode,
   rate-limit fallback) is `config/model_routing.toml`, validated at import.
-  `GROQ_MODEL_FAST` and `GROQ_MODEL_SMART` still choose the model for each tier.
+  `OPENROUTER_MODEL_FAST` and `OPENROUTER_MODEL_SMART` choose the model for each
+  tier; `petra-agent eval models` compares candidates (`evals/README.md`).
 - **Logging:** every response logs `prompt_id`, `prompt_version` and
   `model_id`, never message text or profile data. LangSmith tracing is refused
   at startup, because it would ship prompts to a third party.

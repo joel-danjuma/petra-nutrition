@@ -57,7 +57,7 @@ def settings(**overrides: Any) -> Settings:
     values: dict[str, Any] = {
         "node_env": "test",
         "database_url": SecretStr("postgresql://agent:pw@db:5432/petra"),
-        "groq_api_key": SecretStr("gsk_test"),
+        "openrouter_api_key": SecretStr("sk-or-test"),
         "internal_api_key": SecretStr(KEY),
     }
     return Settings(_env_file=None, **{**values, **overrides})

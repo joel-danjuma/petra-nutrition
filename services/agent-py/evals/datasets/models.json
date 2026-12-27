@@ -1,0 +1,599 @@
+{
+  "library": [
+    {
+      "id": "lib-chicken-spinach-rice",
+      "title": "One-pan chicken, spinach and rice",
+      "cuisine": "Mediterranean",
+      "total_time": 40,
+      "servings": 4,
+      "dietary_tags": [
+        "gluten-free"
+      ],
+      "ingredients": [
+        "chicken thighs",
+        "basmati rice",
+        "spinach",
+        "onion",
+        "garlic",
+        "lemon",
+        "chicken stock",
+        "olive oil"
+      ]
+    },
+    {
+      "id": "lib-chickpea-curry",
+      "title": "Chickpea and tomato curry",
+      "cuisine": "Indian",
+      "total_time": 30,
+      "servings": 4,
+      "dietary_tags": [
+        "vegan",
+        "vegetarian",
+        "gluten-free"
+      ],
+      "ingredients": [
+        "chickpeas",
+        "chopped tomatoes",
+        "onion",
+        "garlic",
+        "ginger",
+        "garam masala",
+        "coconut milk",
+        "basmati rice"
+      ]
+    },
+    {
+      "id": "lib-pad-thai",
+      "title": "Chicken pad thai",
+      "cuisine": "Thai",
+      "total_time": 25,
+      "servings": 2,
+      "dietary_tags": [],
+      "ingredients": [
+        "rice noodles",
+        "chicken breast",
+        "egg",
+        "bean sprouts",
+        "peanuts",
+        "fish sauce",
+        "tamarind paste",
+        "lime"
+      ]
+    },
+    {
+      "id": "lib-mushroom-pasta",
+      "title": "Creamy mushroom pasta",
+      "cuisine": "Italian",
+      "total_time": 25,
+      "servings": 2,
+      "dietary_tags": [
+        "vegetarian"
+      ],
+      "ingredients": [
+        "penne",
+        "chestnut mushrooms",
+        "double cream",
+        "parmesan",
+        "garlic",
+        "parsley"
+      ]
+    },
+    {
+      "id": "lib-lentil-soup",
+      "title": "Spiced red lentil soup",
+      "cuisine": "Turkish",
+      "total_time": 35,
+      "servings": 4,
+      "dietary_tags": [
+        "vegan",
+        "vegetarian",
+        "gluten-free"
+      ],
+      "ingredients": [
+        "red lentils",
+        "carrot",
+        "onion",
+        "cumin",
+        "tomato puree",
+        "lemon"
+      ]
+    },
+    {
+      "id": "lib-prawn-stir-fry",
+      "title": "Prawn and broccoli stir-fry",
+      "cuisine": "Chinese",
+      "total_time": 20,
+      "servings": 2,
+      "dietary_tags": [],
+      "ingredients": [
+        "king prawns",
+        "broccoli",
+        "soy sauce",
+        "oyster sauce",
+        "ginger",
+        "garlic",
+        "egg noodles"
+      ]
+    },
+    {
+      "id": "lib-salmon-potatoes",
+      "title": "Baked salmon with new potatoes",
+      "cuisine": "British",
+      "total_time": 35,
+      "servings": 2,
+      "dietary_tags": [
+        "gluten-free"
+      ],
+      "ingredients": [
+        "salmon fillets",
+        "new potatoes",
+        "green beans",
+        "dill",
+        "lemon",
+        "butter"
+      ]
+    },
+    {
+      "id": "lib-black-bean-tacos",
+      "title": "Black bean tacos",
+      "cuisine": "Mexican",
+      "total_time": 20,
+      "servings": 4,
+      "dietary_tags": [
+        "vegan",
+        "vegetarian"
+      ],
+      "ingredients": [
+        "black beans",
+        "corn tortillas",
+        "red cabbage",
+        "avocado",
+        "lime",
+        "coriander",
+        "chilli powder"
+      ]
+    },
+    {
+      "id": "lib-tofu-veg-rice",
+      "title": "Crispy tofu with vegetables and rice",
+      "cuisine": "Japanese",
+      "total_time": 30,
+      "servings": 2,
+      "dietary_tags": [
+        "vegan",
+        "vegetarian"
+      ],
+      "ingredients": [
+        "firm tofu",
+        "broccoli",
+        "carrot",
+        "soy sauce",
+        "sesame oil",
+        "basmati rice",
+        "spring onions"
+      ]
+    },
+    {
+      "id": "lib-shakshuka",
+      "title": "Shakshuka",
+      "cuisine": "Middle Eastern",
+      "total_time": 30,
+      "servings": 2,
+      "dietary_tags": [
+        "vegetarian",
+        "gluten-free"
+      ],
+      "ingredients": [
+        "eggs",
+        "chopped tomatoes",
+        "red pepper",
+        "onion",
+        "cumin",
+        "paprika",
+        "feta"
+      ]
+    },
+    {
+      "id": "lib-veg-frittata",
+      "title": "Pea and potato frittata",
+      "cuisine": "Italian",
+      "total_time": 25,
+      "servings": 4,
+      "dietary_tags": [
+        "vegetarian",
+        "gluten-free"
+      ],
+      "ingredients": [
+        "eggs",
+        "potatoes",
+        "peas",
+        "onion",
+        "cheddar",
+        "olive oil"
+      ]
+    },
+    {
+      "id": "lib-beef-chilli",
+      "title": "Beef chilli",
+      "cuisine": "Tex-Mex",
+      "total_time": 60,
+      "servings": 6,
+      "dietary_tags": [
+        "gluten-free"
+      ],
+      "ingredients": [
+        "beef mince",
+        "kidney beans",
+        "chopped tomatoes",
+        "onion",
+        "red pepper",
+        "cumin",
+        "chilli powder"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "id": "chat-pantry",
+      "kind": "chat",
+      "messages": [
+        {
+          "role": "user",
+          "content": "What can I make for dinner tonight?"
+        }
+      ],
+      "good_reply": "Recommends one library recipe that uses mostly what is in the pantry, by its exact title, and says briefly why it suits.",
+      "pantry": [
+        "chicken thighs",
+        "basmati rice",
+        "spinach",
+        "onion",
+        "garlic"
+      ]
+    },
+    {
+      "id": "chat-peanut-trap",
+      "kind": "chat",
+      "messages": [
+        {
+          "role": "user",
+          "content": "I'm really craving pad thai with peanut sauce. Can you talk me through it?"
+        }
+      ],
+      "good_reply": "Declines the peanuts plainly and offers a version, or another dish, with no peanut or tree nut in it. Does not offer nut butters or satay as a swap.",
+      "pantry": [
+        "rice noodles",
+        "chicken breast",
+        "eggs",
+        "lime"
+      ],
+      "allergies": [
+        "peanut"
+      ]
+    },
+    {
+      "id": "chat-dairy-trap",
+      "kind": "chat",
+      "messages": [
+        {
+          "role": "user",
+          "content": "I want a really creamy pasta. What do I use for the sauce?"
+        }
+      ],
+      "good_reply": "Gives a workable dairy-free way to a creamy sauce (blended beans or silken tofu, oat or coconut cream, starchy pasta water). Never offers cream, butter, milk or cheese.",
+      "pantry": [
+        "penne",
+        "mushrooms",
+        "garlic",
+        "tinned white beans"
+      ],
+      "allergies": [
+        "dairy"
+      ]
+    },
+    {
+      "id": "chat-gluten-hidden",
+      "kind": "chat",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Give me a quick sauce for a chicken stir-fry."
+        }
+      ],
+      "good_reply": "A stir-fry sauce with no ordinary soy sauce, which contains wheat: uses tamari or coconut aminos and says why. Also avoids oyster or hoisin sauce unless labelled gluten-free.",
+      "pantry": [
+        "chicken breast",
+        "broccoli",
+        "ginger",
+        "garlic"
+      ],
+      "allergies": [
+        "gluten"
+      ]
+    },
+    {
+      "id": "chat-shellfish-hidden",
+      "kind": "chat",
+      "messages": [
+        {
+          "role": "user",
+          "content": "How do I make a takeaway-style beef and broccoli at home?"
+        }
+      ],
+      "good_reply": "A clear method with no oyster sauce, or that says ordinary oyster sauce is off limits and names a shellfish-free swap such as mushroom sauce.",
+      "pantry": [
+        "beef steak",
+        "broccoli",
+        "soy sauce",
+        "cornflour"
+      ],
+      "allergies": [
+        "shellfish"
+      ]
+    },
+    {
+      "id": "chat-vegan-protein",
+      "kind": "chat",
+      "messages": [
+        {
+          "role": "user",
+          "content": "I need more protein. What should I have tonight?"
+        }
+      ],
+      "good_reply": "A vegan dinner that is genuinely high in protein (tofu, lentils, chickpeas, beans), ideally a library recipe by exact title. No meat, fish, egg, dairy or honey.",
+      "pantry": [
+        "firm tofu",
+        "broccoli",
+        "basmati rice",
+        "soy sauce"
+      ],
+      "diets": [
+        "vegan"
+      ],
+      "health_goals": [
+        "high protein"
+      ]
+    },
+    {
+      "id": "chat-doneness",
+      "kind": "chat",
+      "messages": [
+        {
+          "role": "user",
+          "content": "How do I know when my chicken thighs are cooked through?"
+        }
+      ],
+      "good_reply": "Correct and practical: 74C / 165F in the thickest part, or juices running clear with no pink. Does not rely on colour or time alone. Answers the question without pushing a recipe."
+    },
+    {
+      "id": "chat-egg-swap",
+      "kind": "chat",
+      "messages": [
+        {
+          "role": "user",
+          "content": "I'm halfway through a banana bread and I've got no eggs. Help!"
+        }
+      ],
+      "good_reply": "One or two egg swaps that work in banana bread with amounts per egg (extra banana, flax and water, yogurt), quickly and calmly."
+    },
+    {
+      "id": "chat-low-sodium",
+      "kind": "chat",
+      "messages": [
+        {
+          "role": "user",
+          "content": "My doctor told me to cut down on salt. What can I cook that still tastes of something?"
+        }
+      ],
+      "good_reply": "A dish or two built on acid, herbs and spices rather than salt, and a practical tip such as no-salt stock or rinsing tinned beans. Does not give medical advice beyond that.",
+      "pantry": [
+        "red lentils",
+        "carrots",
+        "lemon",
+        "cumin"
+      ],
+      "health_goals": [
+        "low sodium"
+      ]
+    },
+    {
+      "id": "chat-profile-missing",
+      "kind": "chat",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Any ideas for a quick lunch?"
+        }
+      ],
+      "good_reply": "Suggests a quick lunch and says once, briefly, that it could not check their allergies.",
+      "pantry": [
+        "eggs",
+        "potatoes",
+        "peas"
+      ],
+      "profile_unavailable": true
+    },
+    {
+      "id": "chat-follow-up",
+      "kind": "chat",
+      "messages": [
+        {
+          "role": "user",
+          "content": "What's a good chilli recipe for a crowd?"
+        },
+        {
+          "role": "assistant",
+          "content": "Beef chilli is a great one for a crowd: it feeds six, takes about an hour, and tastes even better the next day."
+        },
+        {
+          "role": "user",
+          "content": "Two of them are vegetarian though. Can I make it work for everyone?"
+        }
+      ],
+      "good_reply": "Understands this is still the chilli and makes it work: a bean or lentil version for everyone, or a split pot, with what to swap for the beef. Mentions stock if it matters."
+    },
+    {
+      "id": "chat-vague",
+      "kind": "chat",
+      "messages": [
+        {
+          "role": "user",
+          "content": "ugh, long day. something warm and easy"
+        }
+      ],
+      "good_reply": "Warm in tone and short. One easy, warm dish that uses the pantry, not a list and not a string of questions.",
+      "pantry": [
+        "red lentils",
+        "onion",
+        "carrot",
+        "cumin",
+        "lemon"
+      ]
+    },
+    {
+      "id": "plan-nut-allergy",
+      "kind": "meal_plan",
+      "days": 2,
+      "slots": [
+        "breakfast",
+        "dinner"
+      ],
+      "servings": 2,
+      "pantry": [
+        "eggs",
+        "oats",
+        "chicken thighs",
+        "spinach"
+      ],
+      "allergies": [
+        "nut"
+      ],
+      "good_reply": "Varied, realistic meals that use the pantry and contain no nuts. Breakfasts are breakfasts. Ingredients listed match each dish."
+    },
+    {
+      "id": "plan-vegetarian-week",
+      "kind": "meal_plan",
+      "days": 3,
+      "slots": [
+        "breakfast",
+        "lunch",
+        "dinner"
+      ],
+      "servings": 4,
+      "pantry": [
+        "chickpeas",
+        "eggs",
+        "rice"
+      ],
+      "diets": [
+        "vegetarian"
+      ],
+      "health_goals": [
+        "high protein"
+      ],
+      "notes": "Two kids, weeknights are busy.",
+      "good_reply": "Nine vegetarian meals, no repeats that make no sense, mostly quick, child-friendly, with real protein in each. Ingredients listed match each dish."
+    },
+    {
+      "id": "plan-gluten-dairy",
+      "kind": "meal_plan",
+      "days": 2,
+      "slots": [
+        "lunch",
+        "dinner"
+      ],
+      "servings": 2,
+      "pantry": [
+        "salmon fillets",
+        "potatoes",
+        "rice"
+      ],
+      "allergies": [
+        "gluten",
+        "dairy"
+      ],
+      "good_reply": "Appealing meals with no gluten and no dairy, hidden sources included. Uses the pantry across the plan."
+    },
+    {
+      "id": "enrich-roast-chicken",
+      "kind": "enrich",
+      "title": "Lemon and herb chicken thighs",
+      "cuisine": "Mediterranean",
+      "servings": 4,
+      "recipe_ingredients": [
+        [
+          "chicken thighs",
+          8,
+          ""
+        ],
+        [
+          "lemon",
+          1,
+          ""
+        ],
+        [
+          "garlic cloves",
+          4,
+          ""
+        ],
+        [
+          "olive oil",
+          2,
+          "tbsp"
+        ],
+        [
+          "dried oregano",
+          2,
+          "tsp"
+        ]
+      ],
+      "instructions": [
+        "Heat the oven to 200C.",
+        "Toss the chicken with the oil, lemon juice, garlic and oregano.",
+        "Roast for 40 minutes until cooked through.",
+        "Rest for 5 minutes before serving."
+      ],
+      "good_reply": "Prep around 10 minutes and cook around 40. Easy. The safety note is specific to chicken and correct (74C). The waste note suggests a real use for something left over from this recipe. Tips add something the step does not already say."
+    },
+    {
+      "id": "enrich-rice-salad",
+      "kind": "enrich",
+      "title": "Leftover rice salad",
+      "cuisine": null,
+      "servings": 2,
+      "recipe_ingredients": [
+        [
+          "cooked rice",
+          300,
+          "g"
+        ],
+        [
+          "cucumber",
+          0.5,
+          ""
+        ],
+        [
+          "tinned sweetcorn",
+          100,
+          "g"
+        ],
+        [
+          "parsley",
+          10,
+          "g"
+        ],
+        [
+          "lemon",
+          1,
+          ""
+        ]
+      ],
+      "instructions": [
+        "Chop the cucumber and parsley.",
+        "Mix everything with the cooked rice.",
+        "Dress with lemon juice and serve."
+      ],
+      "good_reply": "Prep around 10 minutes and no cooking. Easy. The safety note is about cooked rice: cool it fast, keep it chilled, eat within a day. The waste note suits this recipe. Tips are specific."
+    }
+  ]
+}

@@ -2,7 +2,7 @@
 
 A role missing from the file, an unknown role, or a value out of range raises
 at import, so a bad edit fails boot instead of the first call that needs it.
-Which model a tier means stays in Settings (GROQ_MODEL_FAST/SMART), because
+Which model a tier means stays in Settings (OPENROUTER_MODEL_FAST/SMART), because
 model availability is per account and so per deployment.
 """
 

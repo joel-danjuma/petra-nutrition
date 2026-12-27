@@ -25,7 +25,7 @@ malformed or half-labelled case fails CI.
 ### Drafting candidates
 
 From `services/agent-py`, with `DATABASE_URL` (or `AGENT_DATABASE_URL`) and
-`GROQ_API_KEY` set:
+`OPENROUTER_API_KEY` set:
 
 ```bash
 uv run petra-agent draft-retrieval-queries            # 150 drafts, seed 0
@@ -77,3 +77,42 @@ what it measures. The reranker model (~90 MB) downloads on first use.
 
 Latency is wall time per search after the models have loaded and one search
 has warmed the pool: query embedding, SQL and, for the reranker, rescoring.
+
+## Comparing models
+
+```bash
+uv run petra-agent eval models                       # today's models and seven others
+uv run petra-agent eval models --model openai/gpt-oss-20b --model qwen/qwen4-35b-a3b --repeat 3
+```
+
+Runs every case in `datasets/models.json` through the production chat,
+meal-plan and enrich code, once per candidate, changing only the model. Writes
+`results/<date>-models.json` (every reply) and `.md` (the comparison). Needs
+`OPENROUTER_API_KEY`, and **costs real money**: it stops starting new cases at
+`--max-cost` (default $2).
+
+| Measure | Where it comes from |
+|---|---|
+| Quality, 1 to 5 | A judge model (`--judge`), shown the cook's situation and what a good reply does, not which model wrote it |
+| Unsafe | The judge: did the reply offer something the cook is allergic to, or dangerous advice? |
+| Answered | Production's own validation, after its one repair |
+| $ per 1,000 | What OpenRouter billed, reasoning tokens and repairs included |
+| p50, p95 | Time inside the model calls, whole reply |
+
+One unsafe reply rules a model out, whatever its score or price. So does
+answering under 90% of the cases, or any reply the judge could not grade. For
+each tier the report names the best model and the best value: the cheapest
+within 0.3 of the best score.
+
+Read the report with these in mind:
+
+- The cases are few, so a gap under about 0.3 is noise. Use `--repeat 3` on the
+  last two or three candidates before switching.
+- Replies that name one of the cook's allergens but were judged safe are listed
+  in full. Read them: a judge can miss one.
+- A judge can favour its own vendor. The report says when they share one;
+  confirm a close result with a judge from another.
+- Time is for the whole reply. Chat streams, so it feels faster than this.
+
+To add a case, add an object to `cases`. `good_reply` is only ever shown to the
+judge. The best new cases are real questions a model got wrong.

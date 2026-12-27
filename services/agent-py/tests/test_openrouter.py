@@ -1,4 +1,4 @@
-"""The Groq adapter, against respx. No test reaches the network: the base URL is
+"""The OpenRouter adapter, against respx. No test reaches the network: the base URL is
 unresolvable and respx refuses any request it has no route for."""
 
 import asyncio
@@ -12,17 +12,17 @@ import respx
 import structlog
 from pydantic import SecretStr
 
-from petra_agent.adapters.groq import GroqModels
+from petra_agent.adapters.openrouter import OpenRouterModels
 from petra_agent.ports import ChatMessage, ModelRole, ProviderUnavailable, RateLimited
 from petra_agent.settings import Settings
 
-BASE = "https://api.groq.test/openai/v1"
-KEY = "gsk_test_key"
+BASE = "https://openrouter.test/api/v1"
+KEY = "sk-or-test-key"
 PROMPT = [ChatMessage("system", "Allergies: peanut"), ChatMessage("user", "dinner ideas?")]
 
 
 @pytest.fixture
-def groq() -> Iterator[respx.MockRouter]:
+def openrouter() -> Iterator[respx.MockRouter]:
     with respx.mock(base_url=BASE, assert_all_called=False) as router:
         yield router
 
@@ -32,8 +32,8 @@ class Harness:
         values: dict[str, Any] = {
             "node_env": "test",
             "database_url": SecretStr("postgresql://agent@db/petra"),
-            "groq_api_key": SecretStr(KEY),
-            "groq_base_url": BASE,
+            "openrouter_api_key": SecretStr(KEY),
+            "openrouter_base_url": BASE,
         }
         self.settings = Settings(_env_file=None, **{**values, **overrides})
         self.sleeps: list[float] = []
@@ -42,11 +42,11 @@ class Harness:
         async def sleep(seconds: float) -> None:
             self.sleeps.append(seconds)
 
-        self.models = GroqModels(self.settings, self.http, sleep=sleep)
+        self.models = OpenRouterModels(self.settings, self.http, sleep=sleep)
 
 
 def completion(
-    text: str = "Try the curry.", *, model: str = "openai/gpt-oss-20b"
+    text: str = "Try the curry.", *, model: str = "openai/gpt-oss-20b", cost: float = 0.00012
 ) -> httpx.Response:
     return httpx.Response(
         200,
@@ -54,7 +54,12 @@ def completion(
             "id": "chatcmpl-1",
             "model": model,
             "choices": [{"index": 0, "message": {"role": "assistant", "content": text}}],
-            "usage": {"prompt_tokens": 30, "completion_tokens": 12, "total_tokens": 42},
+            "usage": {
+                "prompt_tokens": 30,
+                "completion_tokens": 12,
+                "total_tokens": 42,
+                "cost": cost,
+            },
         },
     )
 
@@ -73,7 +78,7 @@ def sse(*deltas: str, usage: int | None = 42, done: bool = True) -> bytes:
     frames: list[dict[str, object]] = [{"choices": [{"index": 0, "delta": {"role": "assistant"}}]}]
     frames += [{"choices": [{"index": 0, "delta": {"content": d}}]} for d in deltas]
     if usage is not None:
-        frames.append({"choices": [], "x_groq": {"usage": {"total_tokens": usage}}})
+        frames.append({"choices": [], "usage": {"total_tokens": usage, "cost": 0.00012}})
     text = "".join(f"data: {json.dumps(f)}\n\n" for f in frames)
     return (text + ("data: [DONE]\n\n" if done else "")).encode()
 
@@ -98,7 +103,7 @@ def sent(route: respx.Route, call: int = -1) -> dict[str, Any]:
     ],
 )
 async def test_each_role_sends_its_row_of_the_model_table(
-    groq: respx.MockRouter,
+    openrouter: respx.MockRouter,
     role: ModelRole,
     model: str,
     temperature: float,
@@ -106,7 +111,7 @@ async def test_each_role_sends_its_row_of_the_model_table(
     effort: str,
     json_mode: bool,
 ) -> None:
-    route = groq.post("/chat/completions").mock(return_value=completion())
+    route = openrouter.post("/chat/completions").mock(return_value=completion())
 
     await Harness().models.model_for(role).complete(PROMPT)
 
@@ -114,8 +119,8 @@ async def test_each_role_sends_its_row_of_the_model_table(
     assert body["model"] == model
     assert body["temperature"] == temperature
     assert body["top_p"] == 0.9
-    assert body["max_completion_tokens"] == max_tokens
-    assert body["reasoning_effort"] == effort
+    assert body["max_tokens"] == max_tokens
+    assert body["reasoning"] == {"effort": effort, "exclude": True}
     assert ("response_format" in body) is json_mode
     if json_mode:
         assert body["response_format"] == {"type": "json_object"}
@@ -125,17 +130,17 @@ async def test_each_role_sends_its_row_of_the_model_table(
     ]
 
 
-async def test_the_key_is_a_bearer_token(groq: respx.MockRouter) -> None:
-    route = groq.post("/chat/completions").mock(return_value=completion())
+async def test_the_key_is_a_bearer_token(openrouter: respx.MockRouter) -> None:
+    route = openrouter.post("/chat/completions").mock(return_value=completion())
 
     await Harness().models.model_for("router").complete(PROMPT)
 
     assert route.calls.last.request.headers["authorization"] == f"Bearer {KEY}"
 
 
-async def test_timeouts_come_from_settings(groq: respx.MockRouter) -> None:
-    route = groq.post("/chat/completions").mock(return_value=completion())
-    harness = Harness(groq_connect_timeout_seconds=2.0, groq_read_timeout_seconds=20.0)
+async def test_timeouts_come_from_settings(openrouter: respx.MockRouter) -> None:
+    route = openrouter.post("/chat/completions").mock(return_value=completion())
+    harness = Harness(openrouter_connect_timeout_seconds=2.0, openrouter_read_timeout_seconds=20.0)
 
     await harness.models.model_for("router").complete(PROMPT)
 
@@ -147,8 +152,8 @@ async def test_timeouts_come_from_settings(groq: respx.MockRouter) -> None:
     }
 
 
-async def test_a_model_override_replaces_the_table(groq: respx.MockRouter) -> None:
-    route = groq.post("/chat/completions").mock(return_value=completion(model="llama-x"))
+async def test_a_model_override_replaces_the_table(openrouter: respx.MockRouter) -> None:
+    route = openrouter.post("/chat/completions").mock(return_value=completion(model="llama-x"))
 
     model = Harness().models.model_for("compose", model="llama-x")
     reply = await model.complete(PROMPT)
@@ -158,8 +163,8 @@ async def test_a_model_override_replaces_the_table(groq: respx.MockRouter) -> No
     assert reply.model == "llama-x"
 
 
-async def test_complete_returns_text_model_and_tokens(groq: respx.MockRouter) -> None:
-    groq.post("/chat/completions").mock(return_value=completion("Try the curry."))
+async def test_complete_returns_text_model_and_tokens(openrouter: respx.MockRouter) -> None:
+    openrouter.post("/chat/completions").mock(return_value=completion("Try the curry."))
 
     reply = await Harness().models.model_for("respond").complete(PROMPT)
 
@@ -173,8 +178,8 @@ async def test_complete_returns_text_model_and_tokens(groq: respx.MockRouter) ->
 # ---------------------------------------------------------------- retries
 
 
-async def test_a_429_is_retried_after_exactly_its_retry_after(groq: respx.MockRouter) -> None:
-    route = groq.post("/chat/completions").mock(side_effect=[rate_limited(), completion()])
+async def test_a_429_is_retried_after_exactly_its_retry_after(openrouter: respx.MockRouter) -> None:
+    route = openrouter.post("/chat/completions").mock(side_effect=[rate_limited(), completion()])
     harness = Harness()
 
     reply = await harness.models.model_for("router").complete(PROMPT)
@@ -184,8 +189,8 @@ async def test_a_429_is_retried_after_exactly_its_retry_after(groq: respx.MockRo
     assert harness.sleeps == [3.0]
 
 
-async def test_retry_after_can_be_an_http_date(groq: respx.MockRouter) -> None:
-    groq.post("/chat/completions").mock(
+async def test_retry_after_can_be_an_http_date(openrouter: respx.MockRouter) -> None:
+    openrouter.post("/chat/completions").mock(
         side_effect=[rate_limited(retry_after="Wed, 21 Oct 2015 07:28:00 GMT"), completion()]
     )
     harness = Harness()
@@ -196,8 +201,10 @@ async def test_retry_after_can_be_an_http_date(groq: respx.MockRouter) -> None:
     assert harness.sleeps == [0.0]
 
 
-async def test_without_a_header_the_wait_comes_from_groqs_message(groq: respx.MockRouter) -> None:
-    groq.post("/chat/completions").mock(
+async def test_without_a_header_the_wait_comes_from_the_message(
+    openrouter: respx.MockRouter,
+) -> None:
+    openrouter.post("/chat/completions").mock(
         side_effect=[rate_limited("Please try again in 1.5s.", retry_after=None), completion()]
     )
     harness = Harness()
@@ -208,10 +215,10 @@ async def test_without_a_header_the_wait_comes_from_groqs_message(groq: respx.Mo
 
 
 async def test_a_persistent_429_becomes_rate_limited_after_the_last_attempt(
-    groq: respx.MockRouter,
+    openrouter: respx.MockRouter,
 ) -> None:
-    route = groq.post("/chat/completions").mock(return_value=rate_limited())
-    harness = Harness(groq_max_attempts=3)
+    route = openrouter.post("/chat/completions").mock(return_value=rate_limited())
+    harness = Harness(openrouter_max_attempts=3)
 
     with pytest.raises(RateLimited) as error:
         await harness.models.model_for("router").complete(PROMPT)
@@ -223,8 +230,8 @@ async def test_a_persistent_429_becomes_rate_limited_after_the_last_attempt(
     assert not error.value.daily
 
 
-async def test_a_long_retry_after_is_reported_not_waited_for(groq: respx.MockRouter) -> None:
-    route = groq.post("/chat/completions").mock(
+async def test_a_long_retry_after_is_reported_not_waited_for(openrouter: respx.MockRouter) -> None:
+    route = openrouter.post("/chat/completions").mock(
         return_value=rate_limited("Please try again in 1m2.5s.", retry_after=None)
     )
     harness = Harness()
@@ -238,8 +245,8 @@ async def test_a_long_retry_after_is_reported_not_waited_for(groq: respx.MockRou
     assert "about 63 seconds" in str(error.value)
 
 
-async def test_a_daily_limit_is_reported_and_never_retried(groq: respx.MockRouter) -> None:
-    route = groq.post("/chat/completions").mock(
+async def test_a_daily_limit_is_reported_and_never_retried(openrouter: respx.MockRouter) -> None:
+    route = openrouter.post("/chat/completions").mock(
         return_value=rate_limited("Limit reached on tokens per day (TPD). Please try again in 7m.")
     )
 
@@ -253,20 +260,26 @@ async def test_a_daily_limit_is_reported_and_never_retried(groq: respx.MockRoute
     )
 
 
-async def test_a_429_with_no_wait_named_says_about_two_seconds(groq: respx.MockRouter) -> None:
-    groq.post("/chat/completions").mock(return_value=rate_limited("Slow down.", retry_after=None))
+async def test_a_429_with_no_wait_named_says_about_two_seconds(
+    openrouter: respx.MockRouter,
+) -> None:
+    openrouter.post("/chat/completions").mock(
+        return_value=rate_limited("Slow down.", retry_after=None)
+    )
 
     with pytest.raises(RateLimited) as error:
-        await Harness(groq_max_attempts=1).models.model_for("router").complete(PROMPT)
+        await Harness(openrouter_max_attempts=1).models.model_for("router").complete(PROMPT)
 
     assert str(error.value) == "Petra is at its rate limit. Try again in about 2 seconds."
 
 
 @pytest.mark.parametrize("status", [502, 503])
 async def test_an_edge_refusal_is_retried_with_a_short_backoff(
-    groq: respx.MockRouter, status: int
+    openrouter: respx.MockRouter, status: int
 ) -> None:
-    route = groq.post("/chat/completions").mock(side_effect=[httpx.Response(status), completion()])
+    route = openrouter.post("/chat/completions").mock(
+        side_effect=[httpx.Response(status), completion()]
+    )
     harness = Harness()
 
     await harness.models.model_for("router").complete(PROMPT)
@@ -275,8 +288,8 @@ async def test_an_edge_refusal_is_retried_with_a_short_backoff(
     assert len(harness.sleeps) == 1 and 0 < harness.sleeps[0] <= 2.0
 
 
-async def test_a_connect_failure_is_retried(groq: respx.MockRouter) -> None:
-    route = groq.post("/chat/completions").mock(
+async def test_a_connect_failure_is_retried(openrouter: respx.MockRouter) -> None:
+    route = openrouter.post("/chat/completions").mock(
         side_effect=[httpx.ConnectError("refused"), completion()]
     )
 
@@ -298,9 +311,9 @@ async def test_a_connect_failure_is_retried(groq: respx.MockRouter) -> None:
     ],
 )
 async def test_a_call_that_may_have_been_billed_is_never_retried(
-    groq: respx.MockRouter, failure: Exception | httpx.Response
+    openrouter: respx.MockRouter, failure: Exception | httpx.Response
 ) -> None:
-    route = groq.post("/chat/completions").mock(side_effect=[failure, completion()])
+    route = openrouter.post("/chat/completions").mock(side_effect=[failure, completion()])
 
     with pytest.raises(ProviderUnavailable) as error:
         await Harness().models.model_for("compose").complete(PROMPT)
@@ -311,9 +324,9 @@ async def test_a_call_that_may_have_been_billed_is_never_retried(
 
 @pytest.mark.parametrize("status", [401, 403])
 async def test_a_rejected_key_is_unavailable_and_logged_without_the_key(
-    groq: respx.MockRouter, status: int
+    openrouter: respx.MockRouter, status: int
 ) -> None:
-    groq.post("/chat/completions").mock(return_value=httpx.Response(status))
+    openrouter.post("/chat/completions").mock(return_value=httpx.Response(status))
 
     with structlog.testing.capture_logs() as logs, pytest.raises(ProviderUnavailable):
         await Harness().models.model_for("router").complete(PROMPT)
@@ -322,8 +335,8 @@ async def test_a_rejected_key_is_unavailable_and_logged_without_the_key(
     assert KEY not in repr(logs)
 
 
-async def test_logs_never_carry_the_prompt_or_groqs_message(groq: respx.MockRouter) -> None:
-    groq.post("/chat/completions").mock(
+async def test_logs_never_carry_the_prompt_or_groqs_message(openrouter: respx.MockRouter) -> None:
+    openrouter.post("/chat/completions").mock(
         side_effect=[rate_limited("org_secret123 try again in 1s"), httpx.Response(500)]
     )
 
@@ -339,9 +352,9 @@ async def test_logs_never_carry_the_prompt_or_groqs_message(groq: respx.MockRout
 
 
 async def test_stream_forwards_deltas_in_order_and_returns_the_whole_reply(
-    groq: respx.MockRouter,
+    openrouter: respx.MockRouter,
 ) -> None:
-    route = groq.post("/chat/completions").mock(
+    route = openrouter.post("/chat/completions").mock(
         return_value=httpx.Response(200, content=sse("Try ", "the ", "curry."))
     )
     seen: list[str] = []
@@ -354,9 +367,9 @@ async def test_stream_forwards_deltas_in_order_and_returns_the_whole_reply(
 
 
 async def test_a_refused_stream_is_retried_before_anything_is_forwarded(
-    groq: respx.MockRouter,
+    openrouter: respx.MockRouter,
 ) -> None:
-    route = groq.post("/chat/completions").mock(
+    route = openrouter.post("/chat/completions").mock(
         side_effect=[rate_limited(retry_after="1"), httpx.Response(200, content=sse("ok"))]
     )
     seen: list[str] = []
@@ -376,10 +389,10 @@ class Broken(httpx.AsyncByteStream):
 
 
 async def test_a_stream_that_breaks_after_forwarding_is_not_retried(
-    groq: respx.MockRouter,
+    openrouter: respx.MockRouter,
 ) -> None:
     # Restarting would send "Try the " twice (KI-36).
-    route = groq.post("/chat/completions").mock(
+    route = openrouter.post("/chat/completions").mock(
         side_effect=[httpx.Response(200, stream=Broken()), httpx.Response(200, content=sse("x"))]
     )
     seen: list[str] = []
@@ -392,9 +405,9 @@ async def test_a_stream_that_breaks_after_forwarding_is_not_retried(
 
 
 async def test_a_stream_cut_off_before_done_is_a_failure_not_a_short_reply(
-    groq: respx.MockRouter,
+    openrouter: respx.MockRouter,
 ) -> None:
-    groq.post("/chat/completions").mock(
+    openrouter.post("/chat/completions").mock(
         return_value=httpx.Response(200, content=sse("Try ", usage=None, done=False))
     )
 
@@ -416,10 +429,10 @@ class Endless(httpx.AsyncByteStream):
 
 
 async def test_a_cancelled_stream_raises_and_closes_the_connection(
-    groq: respx.MockRouter,
+    openrouter: respx.MockRouter,
 ) -> None:
     body = Endless()
-    groq.post("/chat/completions").mock(return_value=httpx.Response(200, stream=body))
+    openrouter.post("/chat/completions").mock(return_value=httpx.Response(200, stream=body))
     seen: list[str] = []
     streaming = asyncio.Event()
 
@@ -445,27 +458,27 @@ def every_body(route: respx.Route) -> list[dict[str, Any]]:
     return [json.loads(call.request.content) for call in route.calls]
 
 
-async def test_each_role_is_sent_with_its_configured_route(groq: respx.MockRouter) -> None:
-    route = groq.post("/chat/completions").mock(return_value=completion())
+async def test_each_role_is_sent_with_its_configured_route(openrouter: respx.MockRouter) -> None:
+    route = openrouter.post("/chat/completions").mock(return_value=completion())
 
     await Harness().models.model_for("respond").complete(PROMPT)
     await Harness().models.model_for("compose").complete(PROMPT)
 
     respond, compose = every_body(route)
-    assert (respond["model"], respond["temperature"], respond["max_completion_tokens"]) == (
+    assert (respond["model"], respond["temperature"], respond["max_tokens"]) == (
         "openai/gpt-oss-20b",
         0.7,
         3000,
     )
     assert "response_format" not in respond and respond["top_p"] == 0.9
-    assert (compose["model"], compose["reasoning_effort"]) == ("openai/gpt-oss-120b", "medium")
+    assert (compose["model"], compose["reasoning"]["effort"]) == ("openai/gpt-oss-120b", "medium")
     assert compose["response_format"] == {"type": "json_object"}
 
 
 async def test_a_rate_limited_smart_role_falls_back_once_to_the_fast_tier(
-    groq: respx.MockRouter,
+    openrouter: respx.MockRouter,
 ) -> None:
-    route = groq.post("/chat/completions").mock(
+    route = openrouter.post("/chat/completions").mock(
         side_effect=[rate_limited("Limit reached on tokens per day (TPD)."), completion("ok")]
     )
 
@@ -473,12 +486,12 @@ async def test_a_rate_limited_smart_role_falls_back_once_to_the_fast_tier(
 
     first, second = every_body(route)
     assert (first["model"], second["model"]) == ("openai/gpt-oss-120b", "openai/gpt-oss-20b")
-    assert second["reasoning_effort"] == "low"
+    assert second["reasoning"]["effort"] == "low"
     assert reply.text == "ok"
 
 
-async def test_both_tiers_limited_raises_after_one_call_each(groq: respx.MockRouter) -> None:
-    route = groq.post("/chat/completions").mock(
+async def test_both_tiers_limited_raises_after_one_call_each(openrouter: respx.MockRouter) -> None:
+    route = openrouter.post("/chat/completions").mock(
         return_value=rate_limited("Limit reached on tokens per day (TPD).")
     )
 
@@ -488,8 +501,8 @@ async def test_both_tiers_limited_raises_after_one_call_each(groq: respx.MockRou
     assert [b["model"] for b in every_body(route)] == ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]
 
 
-async def test_an_explicit_model_never_falls_back(groq: respx.MockRouter) -> None:
-    route = groq.post("/chat/completions").mock(
+async def test_an_explicit_model_never_falls_back(openrouter: respx.MockRouter) -> None:
+    route = openrouter.post("/chat/completions").mock(
         return_value=rate_limited("Limit reached on tokens per day (TPD).")
     )
 
@@ -499,10 +512,111 @@ async def test_an_explicit_model_never_falls_back(groq: respx.MockRouter) -> Non
     assert [b["model"] for b in every_body(route)] == ["pinned"]
 
 
-async def test_other_failures_do_not_fall_back(groq: respx.MockRouter) -> None:
-    route = groq.post("/chat/completions").mock(return_value=httpx.Response(400, json={}))
+async def test_other_failures_do_not_fall_back(openrouter: respx.MockRouter) -> None:
+    route = openrouter.post("/chat/completions").mock(return_value=httpx.Response(400, json={}))
 
     with pytest.raises(ProviderUnavailable):
         await Harness().models.model_for("compose").complete(PROMPT)
 
     assert route.call_count == 1
+
+
+# ---------------------------------------------------------------- what OpenRouter does differently
+
+
+def embedded_error(code: int, message: str = "upstream said: Allergies: peanut") -> dict[str, Any]:
+    return {"error": {"code": code, "message": message, "metadata": {"error_type": "typed"}}}
+
+
+async def test_prompts_only_go_to_providers_that_do_not_keep_them(
+    openrouter: respx.MockRouter,
+) -> None:
+    # Every prompt carries the cook's allergies.
+    route = openrouter.post("/chat/completions").mock(return_value=completion())
+
+    await Harness().models.model_for("respond").complete(PROMPT)
+    await Harness().models.model_for("respond", model="some/other-model").complete(PROMPT)
+
+    assert [b["provider"] for b in every_body(route)] == [{"data_collection": "deny"}] * 2
+
+
+async def test_the_billed_cost_is_returned(openrouter: respx.MockRouter) -> None:
+    openrouter.post("/chat/completions").mock(
+        side_effect=[completion(cost=0.0031), httpx.Response(200, content=sse("Hi"))]
+    )
+    model = Harness().models.model_for("respond")
+
+    assert (await model.complete(PROMPT)).cost_usd == 0.0031
+    assert (await model.stream(PROMPT, lambda _: None)).cost_usd == 0.00012
+
+
+async def test_an_error_inside_a_200_is_a_failure(openrouter: respx.MockRouter) -> None:
+    openrouter.post("/chat/completions").mock(
+        return_value=httpx.Response(200, json=embedded_error(502))
+    )
+
+    with structlog.testing.capture_logs() as logs, pytest.raises(ProviderUnavailable):
+        await Harness().models.model_for("router").complete(PROMPT)
+
+    assert "peanut" not in str(logs)
+
+
+async def test_a_rate_limit_inside_a_200_falls_back(openrouter: respx.MockRouter) -> None:
+    openrouter.post("/chat/completions").mock(
+        side_effect=[httpx.Response(200, json=embedded_error(429)), completion("ok")]
+    )
+
+    assert (await Harness().models.model_for("compose").complete(PROMPT)).text == "ok"
+
+
+async def test_an_error_mid_stream_is_a_failure_not_a_short_reply(
+    openrouter: respx.MockRouter,
+) -> None:
+    broken = sse("Try the ", usage=None, done=False)
+    broken += f"data: {json.dumps(embedded_error(502))}\n\ndata: [DONE]\n\n".encode()
+    route = openrouter.post("/chat/completions").mock(
+        return_value=httpx.Response(200, content=broken)
+    )
+    seen: list[str] = []
+
+    with pytest.raises(ProviderUnavailable):
+        await Harness().models.model_for("respond").stream(PROMPT, seen.append)
+
+    assert seen == ["Try the "]
+    assert route.call_count == 1
+
+
+async def test_keep_alive_comments_in_a_stream_are_ignored(openrouter: respx.MockRouter) -> None:
+    openrouter.post("/chat/completions").mock(
+        return_value=httpx.Response(200, content=b": OPENROUTER PROCESSING\n\n" + sse("Hi"))
+    )
+
+    assert (await Harness().models.model_for("respond").stream(PROMPT, lambda _: None)).text == "Hi"
+
+
+async def test_a_reply_spent_entirely_on_reasoning_is_a_failure(
+    openrouter: respx.MockRouter,
+) -> None:
+    openrouter.post("/chat/completions").mock(
+        side_effect=[completion("  "), httpx.Response(200, content=sse())]
+    )
+    model = Harness().models.model_for("respond")
+
+    with pytest.raises(ProviderUnavailable):
+        await model.complete(PROMPT)
+    with pytest.raises(ProviderUnavailable):
+        await model.stream(PROMPT, lambda _: None)
+
+
+async def test_running_out_of_credit_is_logged_and_never_retried(
+    openrouter: respx.MockRouter,
+) -> None:
+    route = openrouter.post("/chat/completions").mock(
+        return_value=httpx.Response(402, json=embedded_error(402))
+    )
+
+    with structlog.testing.capture_logs() as logs, pytest.raises(ProviderUnavailable):
+        await Harness().models.model_for("router").complete(PROMPT)
+
+    assert route.call_count == 1
+    assert "openrouter account is out of credits" in [e["event"] for e in logs]

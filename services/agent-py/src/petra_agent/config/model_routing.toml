@@ -4,7 +4,7 @@
 # Moved here from docs/agent-spec.md section 7 (the TypeScript agent's
 # provider.ts table), unchanged apart from the rows noted.
 #
-#   tier              "fast" or "smart": GROQ_MODEL_FAST or GROQ_MODEL_SMART
+#   tier              "fast" or "smart": OPENROUTER_MODEL_FAST or OPENROUTER_MODEL_SMART
 #   temperature       0 to 2
 #   max_tokens        completion budget
 #   reasoning_effort  "low", "medium" or "high"
@@ -69,5 +69,14 @@ fallback_tier = "fast"
 tier = "fast"
 temperature = 0.9
 max_tokens = 300
+reasoning_effort = "low"
+json = true
+
+# Not in section 7: `petra-agent eval models` grading replies. The judge is
+# always named on the command line, so the tier here is never used in practice.
+[roles.eval_judge]
+tier = "smart"
+temperature = 0.0
+max_tokens = 2000
 reasoning_effort = "low"
 json = true

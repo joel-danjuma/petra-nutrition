@@ -1,12 +1,22 @@
-"""Groq's OpenAI-compatible chat API behind ChatModel and ModelProvider.
+"""OpenRouter's chat API behind ChatModel and ModelProvider: one key, many vendors' models.
 
 Talks HTTP directly over the shared ``httpx.AsyncClient`` rather than through a
 vendor SDK, so the timeouts, the retry rule and what gets logged are all
 decided here, in one reviewable place (KI-20).
 
+Three things differ from a plain OpenAI-compatible API:
+
+- A failure after the provider accepted the request arrives inside a 200, as
+  an ``error`` object in the body or in a stream chunk. Both are failures here.
+- Prompts carry allergies, so every request asks for providers that do not
+  store prompts or train on them (``data_collection: deny``). A model offered
+  only by providers that do is refused by OpenRouter rather than used.
+- A parameter the model does not support (``temperature`` on some reasoning
+  models, say) is ignored rather than rejected, so any model can fill any role.
+
 Every failure leaves as a ``ProviderError`` whose message is safe to show a
-user. Logs carry the status and Groq's error code, never a prompt, a reply or
-Groq's own message, which can quote either.
+user. Logs carry the status and OpenRouter's error code, never a prompt, a reply or
+OpenRouter's own message, which can quote either.
 """
 
 import asyncio
@@ -14,8 +24,10 @@ import json
 import math
 import re
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
+from typing import Any
 
 import httpx
 from tenacity import AsyncRetrying, RetryCallState, retry_if_exception, stop_after_attempt
@@ -36,10 +48,10 @@ from petra_agent.settings import Settings
 
 UNAVAILABLE = "AI service is currently unavailable"
 DAILY_LIMIT = "Petra has reached today's AI usage limit. It resets at midnight UTC."
-# What the TypeScript agent assumed when Groq named no wait.
+# Assumed when a rate limit names no wait.
 DEFAULT_RETRY_AFTER_S = 2.0
 
-_DAILY = re.compile(r"per day|\bTPD\b|\bRPD\b", re.IGNORECASE)
+_DAILY = re.compile(r"per[ -]day", re.IGNORECASE)
 _TRY_AGAIN = re.compile(
     r"try again in (?:(?P<h>\d+)h)?(?:(?P<m>\d+)m(?!s))?(?:(?P<s>\d+(?:\.\d+)?)s)?",
     re.IGNORECASE,
@@ -78,12 +90,20 @@ def _retry_after(response: httpx.Response, message: str) -> float | None:
     )
 
 
+def _error_type(error: dict[str, Any]) -> str | None:
+    """OpenRouter's typed code ("rate_limit_exceeded"), else its numeric one."""
+    metadata = error.get("metadata")
+    kind = metadata.get("error_type") if isinstance(metadata, dict) else None
+    code = kind or error.get("code")
+    return str(code) if code else None
+
+
 def _upstream(response: httpx.Response) -> UpstreamError:
     message, code = "", None
     try:
         error = response.json().get("error", {})
         message = str(error.get("message", ""))
-        code = str(error["code"]) if error.get("code") else None
+        code = _error_type(error)
     except (ValueError, AttributeError):
         pass
     return UpstreamError(
@@ -94,7 +114,24 @@ def _upstream(response: httpx.Response) -> UpstreamError:
     )
 
 
-def _text_of(payload: object) -> tuple[str, str | None, int | None]:
+def _raise_embedded(payload: object) -> None:
+    """Raise the error a 200 body or a stream chunk carries, if it carries one."""
+    error = payload.get("error") if isinstance(payload, dict) else None
+    if not isinstance(error, dict):
+        return
+    try:
+        status = int(error.get("code") or 502)
+    except (TypeError, ValueError):
+        status = 502
+    message = str(error.get("message", ""))
+    raise UpstreamError(
+        status,
+        daily=status == 429 and bool(_DAILY.search(message)),
+        code=_error_type(error),
+    )
+
+
+def _text_of(payload: object) -> tuple[str, str | None]:
     if not isinstance(payload, dict):
         raise _Malformed("body is not an object")
     choices = payload.get("choices")
@@ -102,18 +139,36 @@ def _text_of(payload: object) -> tuple[str, str | None, int | None]:
         raise _Malformed("no choices")
     message = choices[0].get("message")
     content = message.get("content") if isinstance(message, dict) else None
-    if not isinstance(content, str):
+    # Blank as well as missing: a reasoning model that spends its whole budget
+    # thinking answers 200 with nothing in it.
+    if not isinstance(content, str) or not content.strip():
         raise _Malformed("no content")
+    return content, _model_of(payload)
+
+
+def _model_of(payload: dict[str, Any]) -> str | None:
     model = payload.get("model")
-    return content, model if isinstance(model, str) else None, _tokens(payload.get("usage"))
+    return model if isinstance(model, str) else None
 
 
-def _tokens(usage: object) -> int | None:
-    total = usage.get("total_tokens") if isinstance(usage, dict) else None
-    return total if isinstance(total, int) else None
+@dataclass(frozen=True, slots=True)
+class _Usage:
+    tokens: int | None = None
+    # What this call cost the account, in US dollars, as OpenRouter billed it.
+    cost_usd: float | None = None
 
 
-class GroqChatModel(ChatModel):
+def _usage(raw: object) -> _Usage:
+    if not isinstance(raw, dict):
+        return _Usage()
+    tokens, cost = raw.get("total_tokens"), raw.get("cost")
+    return _Usage(
+        tokens if isinstance(tokens, int) else None,
+        float(cost) if isinstance(cost, int | float) else None,
+    )
+
+
+class OpenRouterChatModel(ChatModel):
     def __init__(
         self,
         *,
@@ -132,9 +187,12 @@ class GroqChatModel(ChatModel):
         self._settings = settings
         self._http = http
         self._sleep = sleep
-        connect = settings.groq_connect_timeout_seconds
+        connect = settings.openrouter_connect_timeout_seconds
         self._timeout = httpx.Timeout(
-            connect=connect, read=settings.groq_read_timeout_seconds, write=connect, pool=connect
+            connect=connect,
+            read=settings.openrouter_read_timeout_seconds,
+            write=connect,
+            pool=connect,
         )
 
     @property
@@ -148,10 +206,15 @@ class GroqChatModel(ChatModel):
     async def complete(self, messages: Sequence[ChatMessage]) -> Completion:
         response = await self._send(self._body(messages, stream=False), stream=False)
         try:
-            text, model, tokens = _text_of(response.json())
+            payload = response.json()
+            _raise_embedded(payload)
+            text, model = _text_of(payload)
+        except UpstreamError as error:
+            raise self._mapped(error) from error
         except (ValueError, _Malformed) as error:
             raise self._unavailable("malformed completion", error) from error
-        return Completion(text, model or self._model_id, tokens)
+        usage = _usage(payload.get("usage"))
+        return Completion(text, model or self._model_id, usage.tokens, usage.cost_usd)
 
     async def stream(
         self, messages: Sequence[ChatMessage], on_delta: Callable[[str], None]
@@ -160,7 +223,8 @@ class GroqChatModel(ChatModel):
         # and a restart would send it twice (KI-36).
         response = await self._send(self._body(messages, stream=True), stream=True)
         parts: list[str] = []
-        tokens: int | None = None
+        usage = _Usage()
+        model: str | None = None
         finished = False
         try:
             async for line in response.aiter_lines():
@@ -171,19 +235,27 @@ class GroqChatModel(ChatModel):
                     finished = True
                     break
                 chunk = json.loads(data)
+                _raise_embedded(chunk)
+                model = _model_of(chunk) or model
                 for choice in chunk.get("choices") or []:
                     delta = (choice.get("delta") or {}).get("content")
                     if delta:
                         parts.append(delta)
                         on_delta(delta)
-                tokens = _tokens((chunk.get("x_groq") or {}).get("usage")) or tokens
+                if chunk.get("usage"):
+                    usage = _usage(chunk["usage"])
+        except UpstreamError as error:
+            raise self._mapped(error) from error
         except (httpx.HTTPError, ValueError, AttributeError) as error:
             raise self._unavailable("stream broke", error) from error
         except asyncio.CancelledError:
             # The caller went away. Closing the response below drops the
-            # connection, which is how Groq learns to stop generating.
+            # connection, which is how OpenRouter learns to stop generating.
             log.info(
-                "groq stream cancelled", role=self._role, model=self._model_id, deltas=len(parts)
+                "openrouter stream cancelled",
+                role=self._role,
+                model=self._model_id,
+                deltas=len(parts),
             )
             raise
         finally:
@@ -191,7 +263,10 @@ class GroqChatModel(ChatModel):
 
         if not finished:
             raise self._unavailable("stream ended before [DONE]", None)
-        return Completion("".join(parts), self._model_id, tokens)
+        text = "".join(parts)
+        if not text.strip():
+            raise self._unavailable("empty reply", None)
+        return Completion(text, model or self._model_id, usage.tokens, usage.cost_usd)
 
     def _body(self, messages: Sequence[ChatMessage], *, stream: bool) -> dict[str, object]:
         route = self._route
@@ -200,8 +275,10 @@ class GroqChatModel(ChatModel):
             "messages": [{"role": m.role, "content": m.content} for m in messages],
             "temperature": route.temperature,
             "top_p": self._top_p,
-            "max_completion_tokens": route.max_tokens,
-            "reasoning_effort": route.reasoning_effort,
+            "max_tokens": route.max_tokens,
+            # The reasoning itself is never shown, so it is not sent back.
+            "reasoning": {"effort": route.reasoning_effort, "exclude": True},
+            "provider": {"data_collection": "deny"},
         }
         if route.json_mode:
             body["response_format"] = {"type": "json_object"}
@@ -212,7 +289,7 @@ class GroqChatModel(ChatModel):
     async def _send(self, body: dict[str, object], *, stream: bool) -> httpx.Response:
         """POST with the retry policy. Returns a 200; raises a ProviderError otherwise."""
         retrying = AsyncRetrying(
-            stop=stop_after_attempt(self._settings.groq_max_attempts),
+            stop=stop_after_attempt(self._settings.openrouter_max_attempts),
             retry=retry_if_exception(should_retry),
             wait=self._wait,
             sleep=self._sleep,
@@ -232,9 +309,11 @@ class GroqChatModel(ChatModel):
     async def _attempt(self, body: dict[str, object], *, stream: bool) -> httpx.Response:
         request = self._http.build_request(
             "POST",
-            f"{self._settings.groq_base_url}/chat/completions",
+            f"{self._settings.openrouter_base_url}/chat/completions",
             json=body,
-            headers={"Authorization": f"Bearer {self._settings.groq_api_key.get_secret_value()}"},
+            headers={
+                "Authorization": f"Bearer {self._settings.openrouter_api_key.get_secret_value()}"
+            },
             timeout=self._timeout,
         )
         response = await self._http.send(request, stream=stream)
@@ -255,7 +334,7 @@ class GroqChatModel(ChatModel):
     def _log_retry(self, state: RetryCallState) -> None:
         error = state.outcome.exception() if state.outcome is not None else None
         log.info(
-            "retrying groq call",
+            "retrying openrouter call",
             role=self._role,
             attempt=state.attempt_number,
             wait_s=round(state.upcoming_sleep, 2),
@@ -265,14 +344,21 @@ class GroqChatModel(ChatModel):
     def _mapped(self, error: UpstreamError) -> Exception:
         fields = {"role": self._role, "model": self._model_id, "status": error.status}
         if error.status in (401, 403):
-            log.error("groq rejected the api key", **fields)
+            # 403 is also a spending limit on the key, or a moderation block.
+            log.error("openrouter refused the key or request", code=error.code, **fields)
+            return ProviderUnavailable(UNAVAILABLE)
+        if error.status == 402:
+            log.error("openrouter account is out of credits", **fields)
             return ProviderUnavailable(UNAVAILABLE)
         if error.status != 429:
-            log.warning("groq call failed", code=error.code, **fields)
+            log.warning("openrouter call failed", code=error.code, **fields)
             return ProviderUnavailable(UNAVAILABLE)
 
         log.warning(
-            "groq rate limited", daily=error.daily, retry_after_s=error.retry_after_s, **fields
+            "openrouter rate limited",
+            daily=error.daily,
+            retry_after_s=error.retry_after_s,
+            **fields,
         )
         if error.daily:
             return RateLimited(DAILY_LIMIT, retry_after_s=error.retry_after_s, daily=True)
@@ -284,7 +370,7 @@ class GroqChatModel(ChatModel):
 
     def _unavailable(self, what: str, error: Exception | None) -> ProviderUnavailable:
         log.warning(
-            f"groq {what}",
+            f"openrouter {what}",
             role=self._role,
             model=self._model_id,
             error=type(error).__name__ if error is not None else None,
@@ -295,9 +381,8 @@ class GroqChatModel(ChatModel):
 class FallbackChatModel(ChatModel):
     """Retries once on another model when the first is rate- or usage-limited (§7, KI-36).
 
-    A stream falls back only if the limit came before its first token. Groq
-    refuses before streaming anything, so that is the case today, and the
-    guard keeps it true if a provider ever fails mid-reply.
+    A stream falls back only if the limit came before its first token. A
+    provider can hit its limit mid-reply, and that must not start a second one.
     """
 
     def __init__(self, primary: ChatModel, fallback: ChatModel) -> None:
@@ -348,8 +433,8 @@ class FallbackChatModel(ChatModel):
         )
 
 
-class GroqModels(ModelProvider):
-    """``model_for(role)``: the one way a node reaches a Groq model, routed by config."""
+class OpenRouterModels(ModelProvider):
+    """``model_for(role)``: the one way a node reaches a OpenRouter model, routed by config."""
 
     def __init__(
         self,
@@ -376,11 +461,13 @@ class GroqModels(ModelProvider):
 
     def _tier(self, tier: Tier) -> str:
         return (
-            self._settings.groq_model_smart if tier == "smart" else self._settings.groq_model_fast
+            self._settings.openrouter_model_smart
+            if tier == "smart"
+            else self._settings.openrouter_model_fast
         )
 
-    def _chat(self, role: ModelRole, model_id: str, route: RoleRoute) -> GroqChatModel:
-        return GroqChatModel(
+    def _chat(self, role: ModelRole, model_id: str, route: RoleRoute) -> OpenRouterChatModel:
+        return OpenRouterChatModel(
             role=role,
             model_id=model_id,
             route=route,

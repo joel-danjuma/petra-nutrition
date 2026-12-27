@@ -265,7 +265,7 @@ async def test_the_review_file_is_valid_jsonl_and_names_no_recipe(tmp_path: Path
 def env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> pytest.MonkeyPatch:
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("DATABASE_URL", "postgresql://agent:s3cret@db/petra")
-    monkeypatch.setenv("GROQ_API_KEY", "gsk_test")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
     monkeypatch.setenv("NODE_ENV", "test")
     return monkeypatch
 
@@ -326,7 +326,7 @@ def test_a_partial_run_writes_what_it_has_and_exits_1(env: pytest.MonkeyPatch) -
 def test_missing_configuration_exits_2_without_echoing_secrets(
     env: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    env.delenv("GROQ_API_KEY")
+    env.delenv("OPENROUTER_API_KEY")
 
     assert cli.main(["draft-retrieval-queries"], open_drafting=opener(Drafter())) == 2
     assert "s3cret" not in capsys.readouterr().err

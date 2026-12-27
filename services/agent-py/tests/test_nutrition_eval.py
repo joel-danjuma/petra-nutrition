@@ -189,7 +189,7 @@ def test_a_preview_scores_the_llm_against_grounded_without_checked_values() -> N
 def env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> pytest.MonkeyPatch:
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("AGENT_DATABASE_URL", "postgresql://agent@localhost/petra")
-    monkeypatch.setenv("GROQ_API_KEY", "gsk-test")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
     return monkeypatch
 
 

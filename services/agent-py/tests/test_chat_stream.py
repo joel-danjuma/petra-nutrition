@@ -11,7 +11,7 @@ import pytest
 from fakes import FakeLLM, FakeRecipeStore, StoredRecipe, ingredients
 from harness import AUTHED, KEY, app_with, capture_logs, serve, settings
 from petra_agent import contract
-from petra_agent.adapters.groq import FallbackChatModel, GroqModels
+from petra_agent.adapters.openrouter import FallbackChatModel, OpenRouterModels
 from petra_agent.chat.stream import ChatEventStream, encode_frame
 from petra_agent.ports import (
     ChatMessage,
@@ -298,11 +298,11 @@ class StallingBody(httpx.AsyncByteStream):
         self.closed = True
 
 
-async def test_cancelling_a_groq_stream_closes_the_upstream_connection_and_logs_it() -> None:
+async def test_cancelling_an_openrouter_stream_closes_the_upstream_connection_and_logs_it() -> None:
     body = StallingBody()
     transport = httpx.MockTransport(lambda request: httpx.Response(200, stream=body))
     async with httpx.AsyncClient(transport=transport) as http:
-        model = GroqModels(settings(), http).model_for("respond")
+        model = OpenRouterModels(settings(), http).model_for("respond")
         first = asyncio.Event()
 
         with capture_logs() as logs:
@@ -313,5 +313,5 @@ async def test_cancelling_a_groq_stream_closes_the_upstream_connection_and_logs_
                 await task
 
     assert body.closed
-    [line] = [e for e in logs if e["event"] == "groq stream cancelled"]
+    [line] = [e for e in logs if e["event"] == "openrouter stream cancelled"]
     assert (line["role"], line["deltas"]) == ("respond", 1)
