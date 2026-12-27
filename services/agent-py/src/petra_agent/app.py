@@ -10,8 +10,7 @@ from fastapi import FastAPI
 from petra_agent import health, routes
 from petra_agent.adapters.cache import MemoryCache, RedisCache
 from petra_agent.adapters.food_database import FdcOffFoodDatabase
-from petra_agent.adapters.gemini import GeminiVision
-from petra_agent.adapters.openrouter import OpenRouterModels
+from petra_agent.adapters.openrouter import OpenRouterModels, OpenRouterVision
 from petra_agent.clients import Clients, ClientsFactory, open_clients
 from petra_agent.contract import Embeddings
 from petra_agent.errors import install_error_handlers
@@ -41,14 +40,6 @@ def _food_database(settings: Settings, clients: Clients) -> FoodDatabase:
     return FdcOffFoodDatabase(clients.http, cache, fdc_api_key=key)
 
 
-@asynccontextmanager
-async def _closing(vision: GeminiVision) -> AsyncIterator[None]:
-    try:
-        yield
-    finally:
-        await vision.aclose()
-
-
 def create_app(
     settings: Settings,
     *,
@@ -65,16 +56,7 @@ def create_app(
         for warning in settings.warnings():
             log.warning(warning)
 
-        gemini = GeminiVision(
-            api_key=(
-                None
-                if settings.gemini_api_key is None
-                else settings.gemini_api_key.get_secret_value()
-            ),
-            model=settings.gemini_vision_model,
-            timeout_s=settings.gemini_timeout_seconds,
-        )
-        async with open_clients(settings) as clients, _closing(gemini):
+        async with open_clients(settings) as clients:
             current = Runtime(
                 settings=settings,
                 clients=clients,
@@ -82,7 +64,7 @@ def create_app(
                 embeddings=Embeddings.unavailable if embedder is None else Embeddings.loading,
                 models=models if models is not None else OpenRouterModels(settings, clients.http),
                 foods=foods if foods is not None else _food_database(settings, clients),
-                vision=vision if vision is not None else gemini,
+                vision=vision if vision is not None else OpenRouterVision(settings, clients.http),
                 embedder=embedder,
             )
             app.state.runtime = current

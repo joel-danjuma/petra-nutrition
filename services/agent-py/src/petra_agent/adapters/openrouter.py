@@ -1,4 +1,4 @@
-"""OpenRouter's chat API behind ChatModel and ModelProvider: one key, many vendors' models.
+"""OpenRouter behind ChatModel, ModelProvider and VisionModel: one key, many vendors' models.
 
 Talks HTTP directly over the shared ``httpx.AsyncClient`` rather than through a
 vendor SDK, so the timeouts, the retry rule and what gets logged are all
@@ -20,10 +20,11 @@ OpenRouter's own message, which can quote either.
 """
 
 import asyncio
+import base64
 import json
 import math
 import re
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -39,10 +40,13 @@ from petra_agent.ports import (
     ChatMessage,
     ChatModel,
     Completion,
+    Image,
     ModelProvider,
     ModelRole,
     ProviderUnavailable,
     RateLimited,
+    VisionModel,
+    VisionTask,
 )
 from petra_agent.settings import Settings
 
@@ -50,6 +54,8 @@ UNAVAILABLE = "AI service is currently unavailable"
 DAILY_LIMIT = "Petra has reached today's AI usage limit. It resets at midnight UTC."
 # Assumed when a rate limit names no wait.
 DEFAULT_RETRY_AFTER_S = 2.0
+# Output budgets from spec 3.6 and 3.7.
+VISION_MAX_TOKENS: Mapping[VisionTask, int] = {"pantry_item": 1024, "receipt": 4096}
 
 _DAILY = re.compile(r"per[ -]day", re.IGNORECASE)
 _TRY_AGAIN = re.compile(
@@ -168,125 +174,47 @@ def _usage(raw: object) -> _Usage:
     )
 
 
-class OpenRouterChatModel(ChatModel):
+class _Transport:
+    """One model's calls to the completions endpoint: timeouts, retries, errors, logs.
+
+    ``role`` names the caller in the logs. Shared by chat and vision, so both
+    fail, retry and stay quiet about prompts in the same way.
+    """
+
     def __init__(
         self,
         *,
-        role: ModelRole,
+        role: str,
         model_id: str,
-        route: RoleRoute,
-        top_p: float,
+        read_timeout_s: float,
         settings: Settings,
         http: httpx.AsyncClient,
         sleep: Sleep,
     ) -> None:
         self._role = role
         self._model_id = model_id
-        self._route = route
-        self._top_p = top_p
         self._settings = settings
         self._http = http
         self._sleep = sleep
         connect = settings.openrouter_connect_timeout_seconds
         self._timeout = httpx.Timeout(
-            connect=connect,
-            read=settings.openrouter_read_timeout_seconds,
-            write=connect,
-            pool=connect,
+            connect=connect, read=read_timeout_s, write=connect, pool=connect
         )
 
-    @property
-    def role(self) -> ModelRole:
-        return self._role
-
-    @property
-    def model_id(self) -> str:
-        return self._model_id
-
-    async def complete(self, messages: Sequence[ChatMessage]) -> Completion:
-        response = await self._send(self._body(messages, stream=False), stream=False)
+    async def complete(self, body: dict[str, object]) -> Completion:
+        response = await self.send(body, stream=False)
         try:
             payload = response.json()
             _raise_embedded(payload)
             text, model = _text_of(payload)
         except UpstreamError as error:
-            raise self._mapped(error) from error
+            raise self.mapped(error) from error
         except (ValueError, _Malformed) as error:
-            raise self._unavailable("malformed completion", error) from error
+            raise self.unavailable("malformed completion", error) from error
         usage = _usage(payload.get("usage"))
         return Completion(text, model or self._model_id, usage.tokens, usage.cost_usd)
 
-    async def stream(
-        self, messages: Sequence[ChatMessage], on_delta: Callable[[str], None]
-    ) -> Completion:
-        # Retries end here: once the stream is open, a delta may be forwarded,
-        # and a restart would send it twice (KI-36).
-        response = await self._send(self._body(messages, stream=True), stream=True)
-        parts: list[str] = []
-        usage = _Usage()
-        model: str | None = None
-        finished = False
-        try:
-            async for line in response.aiter_lines():
-                if not line.startswith("data:"):
-                    continue
-                data = line[5:].strip()
-                if data == "[DONE]":
-                    finished = True
-                    break
-                chunk = json.loads(data)
-                _raise_embedded(chunk)
-                model = _model_of(chunk) or model
-                for choice in chunk.get("choices") or []:
-                    delta = (choice.get("delta") or {}).get("content")
-                    if delta:
-                        parts.append(delta)
-                        on_delta(delta)
-                if chunk.get("usage"):
-                    usage = _usage(chunk["usage"])
-        except UpstreamError as error:
-            raise self._mapped(error) from error
-        except (httpx.HTTPError, ValueError, AttributeError) as error:
-            raise self._unavailable("stream broke", error) from error
-        except asyncio.CancelledError:
-            # The caller went away. Closing the response below drops the
-            # connection, which is how OpenRouter learns to stop generating.
-            log.info(
-                "openrouter stream cancelled",
-                role=self._role,
-                model=self._model_id,
-                deltas=len(parts),
-            )
-            raise
-        finally:
-            await response.aclose()
-
-        if not finished:
-            raise self._unavailable("stream ended before [DONE]", None)
-        text = "".join(parts)
-        if not text.strip():
-            raise self._unavailable("empty reply", None)
-        return Completion(text, model or self._model_id, usage.tokens, usage.cost_usd)
-
-    def _body(self, messages: Sequence[ChatMessage], *, stream: bool) -> dict[str, object]:
-        route = self._route
-        body: dict[str, object] = {
-            "model": self._model_id,
-            "messages": [{"role": m.role, "content": m.content} for m in messages],
-            "temperature": route.temperature,
-            "top_p": self._top_p,
-            "max_tokens": route.max_tokens,
-            # The reasoning itself is never shown, so it is not sent back.
-            "reasoning": {"effort": route.reasoning_effort, "exclude": True},
-            "provider": {"data_collection": "deny"},
-        }
-        if route.json_mode:
-            body["response_format"] = {"type": "json_object"}
-        if stream:
-            body["stream"] = True
-        return body
-
-    async def _send(self, body: dict[str, object], *, stream: bool) -> httpx.Response:
+    async def send(self, body: dict[str, object], *, stream: bool) -> httpx.Response:
         """POST with the retry policy. Returns a 200; raises a ProviderError otherwise."""
         retrying = AsyncRetrying(
             stop=stop_after_attempt(self._settings.openrouter_max_attempts),
@@ -301,9 +229,9 @@ class OpenRouterChatModel(ChatModel):
                 with attempt:
                     return await self._attempt(body, stream=stream)
         except UpstreamError as error:
-            raise self._mapped(error) from error
+            raise self.mapped(error) from error
         except httpx.HTTPError as error:
-            raise self._unavailable("request failed", error) from error
+            raise self.unavailable("request failed", error) from error
         raise AssertionError("unreachable: tenacity reraises the last failure")
 
     async def _attempt(self, body: dict[str, object], *, stream: bool) -> httpx.Response:
@@ -341,7 +269,7 @@ class OpenRouterChatModel(ChatModel):
             reason=error.status if isinstance(error, UpstreamError) else type(error).__name__,
         )
 
-    def _mapped(self, error: UpstreamError) -> Exception:
+    def mapped(self, error: UpstreamError) -> Exception:
         fields = {"role": self._role, "model": self._model_id, "status": error.status}
         if error.status in (401, 403):
             # 403 is also a spending limit on the key, or a moderation block.
@@ -368,7 +296,7 @@ class OpenRouterChatModel(ChatModel):
             retry_after_s=wait,
         )
 
-    def _unavailable(self, what: str, error: Exception | None) -> ProviderUnavailable:
+    def unavailable(self, what: str, error: Exception | None) -> ProviderUnavailable:
         log.warning(
             f"openrouter {what}",
             role=self._role,
@@ -376,6 +304,181 @@ class OpenRouterChatModel(ChatModel):
             error=type(error).__name__ if error is not None else None,
         )
         return ProviderUnavailable(UNAVAILABLE)
+
+
+class OpenRouterChatModel(ChatModel):
+    def __init__(
+        self,
+        *,
+        role: ModelRole,
+        model_id: str,
+        route: RoleRoute,
+        top_p: float,
+        settings: Settings,
+        http: httpx.AsyncClient,
+        sleep: Sleep,
+    ) -> None:
+        self._role = role
+        self._model_id = model_id
+        self._route = route
+        self._top_p = top_p
+        self._transport = _Transport(
+            role=role,
+            model_id=model_id,
+            read_timeout_s=settings.openrouter_read_timeout_seconds,
+            settings=settings,
+            http=http,
+            sleep=sleep,
+        )
+
+    @property
+    def role(self) -> ModelRole:
+        return self._role
+
+    @property
+    def model_id(self) -> str:
+        return self._model_id
+
+    async def complete(self, messages: Sequence[ChatMessage]) -> Completion:
+        return await self._transport.complete(self._body(messages, stream=False))
+
+    async def stream(
+        self, messages: Sequence[ChatMessage], on_delta: Callable[[str], None]
+    ) -> Completion:
+        # Retries end here: once the stream is open, a delta may be forwarded,
+        # and a restart would send it twice (KI-36).
+        response = await self._transport.send(self._body(messages, stream=True), stream=True)
+        parts: list[str] = []
+        usage = _Usage()
+        model: str | None = None
+        finished = False
+        try:
+            async for line in response.aiter_lines():
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    finished = True
+                    break
+                chunk = json.loads(data)
+                _raise_embedded(chunk)
+                model = _model_of(chunk) or model
+                for choice in chunk.get("choices") or []:
+                    delta = (choice.get("delta") or {}).get("content")
+                    if delta:
+                        parts.append(delta)
+                        on_delta(delta)
+                if chunk.get("usage"):
+                    usage = _usage(chunk["usage"])
+        except UpstreamError as error:
+            raise self._transport.mapped(error) from error
+        except (httpx.HTTPError, ValueError, AttributeError) as error:
+            raise self._transport.unavailable("stream broke", error) from error
+        except asyncio.CancelledError:
+            # The caller went away. Closing the response below drops the
+            # connection, which is how OpenRouter learns to stop generating.
+            log.info(
+                "openrouter stream cancelled",
+                role=self._role,
+                model=self._model_id,
+                deltas=len(parts),
+            )
+            raise
+        finally:
+            await response.aclose()
+
+        if not finished:
+            raise self._transport.unavailable("stream ended before [DONE]", None)
+        text = "".join(parts)
+        if not text.strip():
+            raise self._transport.unavailable("empty reply", None)
+        return Completion(text, model or self._model_id, usage.tokens, usage.cost_usd)
+
+    def _body(self, messages: Sequence[ChatMessage], *, stream: bool) -> dict[str, object]:
+        route = self._route
+        body: dict[str, object] = {
+            "model": self._model_id,
+            "messages": [{"role": m.role, "content": m.content} for m in messages],
+            "temperature": route.temperature,
+            "top_p": self._top_p,
+            "max_tokens": route.max_tokens,
+            # The reasoning itself is never shown, so it is not sent back.
+            "reasoning": {"effort": route.reasoning_effort, "exclude": True},
+            "provider": {"data_collection": "deny"},
+        }
+        if route.json_mode:
+            body["response_format"] = {"type": "json_object"}
+        if stream:
+            body["stream"] = True
+        return body
+
+
+class OpenRouterVision(VisionModel):
+    """One image and a prompt to JSON text, on ``OPENROUTER_MODEL_VISION``.
+
+    The image goes inline with its sniffed type (KI-29), after the prompt. No
+    temperature: the default model's vendor has deprecated it, and reading a
+    label needs none.
+    """
+
+    def __init__(
+        self, settings: Settings, http: httpx.AsyncClient, *, sleep: Sleep = asyncio.sleep
+    ) -> None:
+        self._model_id = settings.openrouter_model_vision
+        self._settings = settings
+        self._http = http
+        self._sleep = sleep
+
+    async def read(
+        self,
+        task: VisionTask,
+        image: Image,
+        prompt: str,
+        *,
+        schema: Mapping[str, object] | None = None,
+    ) -> Completion:
+        transport = _Transport(
+            role=f"vision_{task}",
+            model_id=self._model_id,
+            read_timeout_s=self._settings.openrouter_vision_timeout_seconds,
+            settings=self._settings,
+            http=self._http,
+            sleep=self._sleep,
+        )
+        encoded = base64.b64encode(image.data).decode("ascii")
+        return await transport.complete(
+            {
+                "model": self._model_id,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": prompt},
+                            {
+                                "type": "image_url",
+                                "image_url": {"url": f"data:{image.mime_type};base64,{encoded}"},
+                            },
+                        ],
+                    }
+                ],
+                "max_tokens": VISION_MAX_TOKENS[task],
+                # Reading a label needs no deliberation, and thinking spends max_tokens.
+                "reasoning": {"effort": "minimal", "exclude": True},
+                "provider": {"data_collection": "deny"},
+                "response_format": _json_format(task, schema),
+            }
+        )
+
+
+def _json_format(task: VisionTask, schema: Mapping[str, object] | None) -> dict[str, object]:
+    if schema is None:
+        return {"type": "json_object"}
+    # Not strict: strict mode wants every property required, and these have
+    # optional ones. The caller validates the answer either way.
+    return {
+        "type": "json_schema",
+        "json_schema": {"name": task, "strict": False, "schema": dict(schema)},
+    }
 
 
 class FallbackChatModel(ChatModel):

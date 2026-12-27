@@ -46,21 +46,15 @@ class Settings(BaseSettings):
     database_url: SecretStr = Field(validation_alias=_DATABASE_URL)
 
     openrouter_api_key: SecretStr = Field(validation_alias="OPENROUTER_API_KEY")
-    gemini_api_key: SecretStr | None = Field(
-        default=None, validation_alias=AliasChoices("GEMINI_API_KEY", "GOOGLE_AI_API_KEY")
-    )
-    # Pinned, not a -latest alias. Check Google's model list before changing it.
-    gemini_vision_model: str = Field(
-        default="gemini-3.5-flash-lite", validation_alias="GEMINI_VISION_MODEL"
-    )
-    gemini_timeout_seconds: float = Field(
-        default=30.0, gt=0, validation_alias="GEMINI_TIMEOUT_SECONDS"
-    )
     openrouter_model_fast: str = Field(
         default="openai/gpt-oss-20b", validation_alias="OPENROUTER_MODEL_FAST"
     )
     openrouter_model_smart: str = Field(
         default="openai/gpt-oss-120b", validation_alias="OPENROUTER_MODEL_SMART"
+    )
+    # Reads pantry photos and receipts, so it must accept images.
+    openrouter_model_vision: str = Field(
+        default="google/gemini-3.5-flash-lite", validation_alias="OPENROUTER_MODEL_VISION"
     )
 
     openrouter_base_url: str = Field(
@@ -73,6 +67,10 @@ class Settings(BaseSettings):
     # between two streamed chunks. Under the API's 60 s chat timeout.
     openrouter_read_timeout_seconds: float = Field(
         default=45.0, gt=0, validation_alias="OPENROUTER_READ_TIMEOUT_SECONDS"
+    )
+    # The API gives a scan 30 s in all.
+    openrouter_vision_timeout_seconds: float = Field(
+        default=30.0, gt=0, validation_alias="OPENROUTER_VISION_TIMEOUT_SECONDS"
     )
     # Including the first. Only calls that cannot have been billed are retried.
     openrouter_max_attempts: int = Field(
@@ -119,8 +117,6 @@ class Settings(BaseSettings):
                 "REDIS_URL is unset: graph state and lookups use in-process memory, which "
                 "does not survive a restart and is not shared between replicas"
             )
-        if self.gemini_api_key is None:
-            found.append("GEMINI_API_KEY is unset: the pantry photo and receipt scans answer 503")
         if self.fdc_api_key is None:
             found.append("FDC_API_KEY is unset: nutrition lookups fall back to Open Food Facts")
         if self.auth_disabled:

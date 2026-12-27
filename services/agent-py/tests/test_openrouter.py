@@ -2,6 +2,7 @@
 unresolvable and respx refuses any request it has no route for."""
 
 import asyncio
+import base64
 import json
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
@@ -12,8 +13,15 @@ import respx
 import structlog
 from pydantic import SecretStr
 
-from petra_agent.adapters.openrouter import OpenRouterModels
-from petra_agent.ports import ChatMessage, ModelRole, ProviderUnavailable, RateLimited
+from petra_agent.adapters.openrouter import OpenRouterModels, OpenRouterVision
+from petra_agent.ports import (
+    ChatMessage,
+    Image,
+    ModelRole,
+    ProviderUnavailable,
+    RateLimited,
+    VisionTask,
+)
 from petra_agent.settings import Settings
 
 BASE = "https://openrouter.test/api/v1"
@@ -43,6 +51,7 @@ class Harness:
             self.sleeps.append(seconds)
 
         self.models = OpenRouterModels(self.settings, self.http, sleep=sleep)
+        self.vision = OpenRouterVision(self.settings, self.http, sleep=sleep)
 
 
 def completion(
@@ -620,3 +629,97 @@ async def test_running_out_of_credit_is_logged_and_never_retried(
 
     assert route.call_count == 1
     assert "openrouter account is out of credits" in [e["event"] for e in logs]
+
+
+# ---------------------------------------------------------------- vision
+
+PHOTO = Image(b"\x89PNG\r\n\x1a\nphoto", "image/png")
+PHOTO_BASE64 = base64.b64encode(PHOTO.data).decode()
+
+
+@pytest.mark.parametrize(("task", "max_tokens"), [("pantry_item", 1024), ("receipt", 4096)])
+async def test_a_scan_sends_the_prompt_the_photo_and_the_schema(
+    openrouter: respx.MockRouter, task: VisionTask, max_tokens: int
+) -> None:
+    route = openrouter.post("/chat/completions").mock(
+        return_value=completion('{"name": "x"}', model="google/gemini-3.5-flash-lite")
+    )
+
+    result = await Harness().vision.read(task, PHOTO, "Read it.", schema={"type": "object"})
+
+    body = sent(route)
+    assert body["model"] == "google/gemini-3.5-flash-lite"
+    assert body["messages"] == [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "Read it."},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:image/png;base64,{PHOTO_BASE64}"},
+                },
+            ],
+        }
+    ]
+    assert body["max_tokens"] == max_tokens
+    assert body["response_format"] == {
+        "type": "json_schema",
+        "json_schema": {"name": task, "strict": False, "schema": {"type": "object"}},
+    }
+    # A photo of someone's kitchen or shopping goes only where it is not kept.
+    assert body["provider"] == {"data_collection": "deny"}
+    assert "temperature" not in body
+    assert (result.text, result.model) == ('{"name": "x"}', "google/gemini-3.5-flash-lite")
+    assert (result.tokens_used, result.cost_usd) == (42, 0.00012)
+
+
+async def test_the_scan_model_is_a_setting_and_no_schema_still_asks_for_json(
+    openrouter: respx.MockRouter,
+) -> None:
+    route = openrouter.post("/chat/completions").mock(return_value=completion("{}"))
+
+    harness = Harness(openrouter_model_vision="qwen/qwen4-35b-a3b")
+    await harness.vision.read("receipt", PHOTO, "Read it.")
+
+    assert sent(route)["model"] == "qwen/qwen4-35b-a3b"
+    assert sent(route)["response_format"] == {"type": "json_object"}
+
+
+async def test_a_rate_limited_scan_is_retried_like_a_chat_call(
+    openrouter: respx.MockRouter,
+) -> None:
+    openrouter.post("/chat/completions").mock(side_effect=[rate_limited(), completion("{}")])
+    harness = Harness()
+
+    result = await harness.vision.read("receipt", PHOTO, "Read it.")
+
+    assert result.text == "{}"
+    assert len(harness.sleeps) == 1
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        httpx.Response(401, json={"error": {"code": 401, "message": f"bad key {KEY}"}}),
+        httpx.Response(402, json={"error": {"code": 402, "message": "no credit"}}),
+        httpx.Response(200, json={"error": {"code": 502, "message": PHOTO_BASE64}}),
+        completion(""),
+        httpx.ReadTimeout("slow"),
+    ],
+    ids=["key", "credit", "error-in-a-200", "empty", "timeout"],
+)
+async def test_a_failed_scan_is_unavailable_and_logs_no_key_prompt_or_photo(
+    openrouter: respx.MockRouter, reply: httpx.Response | Exception
+) -> None:
+    openrouter.post("/chat/completions").mock(side_effect=[reply] * 3)
+
+    with (
+        structlog.testing.capture_logs() as logs,
+        pytest.raises(ProviderUnavailable) as error,
+    ):
+        await Harness().vision.read("receipt", PHOTO, "Read this receipt.")
+
+    seen = repr(logs) + str(error.value)
+    assert any(entry.get("role") == "vision_receipt" for entry in logs)
+    for private in (KEY, PHOTO_BASE64, "Read this receipt"):
+        assert private not in seen

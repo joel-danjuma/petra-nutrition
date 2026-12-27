@@ -24,6 +24,7 @@ def test_defaults_match_the_typescript_agent(env: pytest.MonkeyPatch) -> None:
     assert settings.port == 3002
     assert settings.openrouter_model_fast == "openai/gpt-oss-20b"
     assert settings.openrouter_model_smart == "openai/gpt-oss-120b"
+    assert settings.openrouter_model_vision == "google/gemini-3.5-flash-lite"
     assert settings.graph_state_ttl_seconds == 3600
     assert settings.recipe_overflow_enabled is False
     assert settings.transformers_cache == "./.model-cache"
@@ -36,14 +37,11 @@ def test_the_agent_specific_names_win_over_the_shared_ones(env: pytest.MonkeyPat
     env.setenv("AGENT_DATABASE_URL", "postgresql://reader@db:5432/petra")
     env.setenv("AGENT_PORT", "4000")
     env.setenv("PORT", "5000")
-    env.setenv("GOOGLE_AI_API_KEY", "google-key")
 
     settings = load()
 
     assert settings.database_url.get_secret_value() == "postgresql://reader@db:5432/petra"
     assert settings.port == 4000
-    assert settings.gemini_api_key is not None
-    assert settings.gemini_api_key.get_secret_value() == "google-key"
 
 
 def test_a_missing_openrouter_key_refuses_to_boot(env: pytest.MonkeyPatch) -> None:

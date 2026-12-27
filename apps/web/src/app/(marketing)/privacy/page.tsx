@@ -32,8 +32,7 @@ export default function PrivacyPage() {
         <h2>4. Third-Party Services</h2>
         <p>We use the following third-party services:</p>
         <ul>
-          <li><strong>GroqAPI</strong> — AI chat processing (Llama 3)</li>
-          <li><strong>Google AI</strong> — Image recognition (Gemini Pro Vision)</li>
+          <li><strong>OpenRouter</strong> — AI chat, meal plans, and pantry photo and receipt recognition. OpenRouter passes each request to the company that runs the AI model; we ask it to use only companies that do not store or train on your data</li>
           <li><strong>OpenFoodFacts</strong> — Barcode product lookup</li>
         </ul>
 
