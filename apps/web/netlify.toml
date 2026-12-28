@@ -11,3 +11,8 @@
 [build.environment]
   # pnpm 11 (see packageManager in package.json) needs Node 22.
   NODE_VERSION = "22"
+
+# Serves the Next.js output. Declared because Netlify only adds it by itself
+# when it detects the framework; without it every page is "not found".
+[[plugins]]
+  package = "@netlify/plugin-nextjs"
