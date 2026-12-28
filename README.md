@@ -178,7 +178,7 @@ starts Caddy and the web container.
 3. Proxy the API's domain to `127.0.0.1:API_PORT` from the existing web server.
    Turn response buffering off, or chat replies arrive all at once.
 4. In Netlify, import the repository with the package directory `apps/web`. The
-   build settings are in `apps/web/netlify.toml`. Set `NEXT_PUBLIC_API_URL`
+   build settings are in `netlify.toml`. Set `NEXT_PUBLIC_API_URL`
    (ending in `/api`) and `NEXT_PUBLIC_WEB_URL`, and redeploy after changing
    either.
 

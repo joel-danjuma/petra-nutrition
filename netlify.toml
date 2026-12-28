@@ -1,6 +1,7 @@
-# Netlify build for the web app. In Netlify, leave the base directory empty and
-# set the package directory to apps/web, so pnpm installs from the repository
-# root. Paths here are relative to that root.
+# Netlify build for the web app (apps/web). It lives at the repository root so
+# Netlify reads it whatever package directory the dashboard has. In Netlify,
+# leave the base directory empty, so pnpm installs from the root. Paths here
+# are relative to the root.
 #
 # NEXT_PUBLIC_API_URL and NEXT_PUBLIC_WEB_URL are set in Netlify, not here.
 # Next.js writes them into the browser bundle, so redeploy after changing them.
