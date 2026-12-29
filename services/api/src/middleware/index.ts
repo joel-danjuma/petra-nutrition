@@ -6,6 +6,7 @@ import rateLimit from 'express-rate-limit';
 import { config } from '../config';
 import { logger, logRequest } from '../utils/logger';
 import { authMiddleware } from './auth';
+import { rejectNestedWrites } from './nested-writes';
 import { validationMiddleware } from './validation';
 
 export const setupMiddleware = (app: express.Application): void => {
@@ -107,6 +108,7 @@ export const setupMiddleware = (app: express.Application): void => {
     }
   }));
   app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+  app.use(rejectNestedWrites);
 
   // Request logging middleware
   app.use((req, res, next) => {

@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { prisma } from '../database';
+import { CustomError } from '../middleware/error';
 import { logger } from '../utils/logger';
 
 export class SubscriptionController {
@@ -40,31 +41,16 @@ export class SubscriptionController {
     }
   }
 
-  async upgrade(req: Request, res: Response) {
-    const userId = req.user!.id;
-
-    try {
-      const user = await prisma.user.update({
-        where: { id: userId },
-        data: { subscriptionTier: 'PREMIUM' },
-        select: { id: true, subscriptionTier: true, email: true },
-      });
-
-      logger.info('User upgraded to premium', { userId });
-
-      res.json({
-        success: true,
-        data: {
-          tier: user.subscriptionTier,
-          isPremium: true,
-          message: 'Successfully upgraded to Premium',
-        },
-        metadata: { timestamp: new Date().toISOString() },
-      });
-    } catch (error) {
-      logger.error('Failed to upgrade subscription:', error);
-      throw error;
-    }
+  /**
+   * Refuses everyone until payments exist. This used to set PREMIUM for any
+   * caller, without a payment. Only a verified payment may grant the tier.
+   */
+  async upgrade(_req: Request, _res: Response): Promise<never> {
+    throw new CustomError(
+      'Premium is not available to buy yet',
+      403,
+      'FEATURE_NOT_AVAILABLE'
+    );
   }
 
   async cancel(req: Request, res: Response) {
