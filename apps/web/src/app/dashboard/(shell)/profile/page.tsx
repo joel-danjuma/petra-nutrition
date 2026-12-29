@@ -5,7 +5,6 @@ import { Crown, Loader2 } from 'lucide-react';
 import {
   ACTIVITY_LEVELS,
   HEALTH_GOALS,
-  useApi,
   useAuth,
   type ActivityLevel,
   type HealthGoal,
@@ -71,11 +70,9 @@ interface Form {
 }
 
 export default function ProfilePage() {
-  const api = useApi();
   const { user, updateProfile } = useAuth();
   const [form, setForm] = useState<Form | null>(null);
   const [saving, setSaving] = useState(false);
-  const [upgrading, setUpgrading] = useState(false);
   const premium = user?.subscriptionTier === 'PREMIUM';
 
   useEffect(() => {
@@ -134,18 +131,6 @@ export default function ProfilePage() {
       );
     } finally {
       setSaving(false);
-    }
-  };
-
-  const upgrade = async () => {
-    setUpgrading(true);
-    try {
-      await api.client.post('/subscription/upgrade');
-      toast.success('You are on Premium.');
-      window.location.reload();
-    } catch {
-      toast.error('The upgrade did not go through. Try again.');
-      setUpgrading(false);
     }
   };
 
@@ -356,12 +341,9 @@ export default function ProfilePage() {
             </div>
           </div>
           {premium ? null : (
-            <Button onClick={upgrade} disabled={upgrading}>
-              {upgrading ? (
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
-              ) : null}
-              Choose Premium
-            </Button>
+            <p className="m-0 text-body-md text-muted-foreground">
+              Not available to buy yet
+            </p>
           )}
         </div>
       </section>

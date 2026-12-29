@@ -301,7 +301,7 @@ All routes are prefixed `/api/`:
 - `/meal-plans` — generate (AI), CRUD
 - `/shopping-lists` — generate from meal plans, CRUD
 - `/chat` — sessions, streaming message endpoint
-- `/subscription` — tier info, upgrade
+- `/subscription` — tier info, cancel (upgrade refuses until payments exist)
 - `/analytics` — usage tracking
 
 ## Code Style

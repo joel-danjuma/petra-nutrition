@@ -97,28 +97,6 @@ export default function ProfileScreen() {
     ]);
   };
 
-  const handleUpgrade = async () => {
-    Alert.alert(
-      'Upgrade to Premium',
-      'Full-week plans, pantry tracking, camera logging, and smarter shopping lists.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Upgrade',
-          onPress: async () => {
-            try {
-              await api.subscription.upgrade();
-              setSubscriptionTier('PREMIUM');
-              Alert.alert('Welcome to Premium', 'Your account has been upgraded.');
-            } catch {
-              Alert.alert('Error', 'Failed to upgrade. Please try again.');
-            }
-          },
-        },
-      ]
-    );
-  };
-
   if (isLoading) {
     return (
       <SafeAreaView style={styles.container}>
@@ -241,8 +219,6 @@ export default function ProfileScreen() {
             </Card>
           </View>
 
-          {/* Pricing is a documented sub-system: Inter type and a pill CTA,
-              which appear nowhere else in the app. */}
           {subscriptionTier !== 'PREMIUM' && (
             <Card surface="soft">
               <Text preset="pricingCardTitle">Petra Premium</Text>
@@ -250,9 +226,7 @@ export default function ProfileScreen() {
                 Full-week plans, pantry inventory with expiry tracking, camera logging, and
                 shopping lists that skip what you already own.
               </Text>
-              <Button variant="pill" onPress={handleUpgrade} fullWidth>
-                £4.99 / month
-              </Button>
+              <Text preset="bodyMd">Not available to buy yet.</Text>
             </Card>
           )}
 
