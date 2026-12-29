@@ -10,6 +10,8 @@ import {
   type EnrichRecipeResponse,
   type IndexRebuildRequest,
   type IndexRebuildResponse,
+  type MealPlanRequest,
+  type MealPlanResponse,
   type RetrieveRequest,
   type RetrievedRecipe,
   type ReceiptRequest,
@@ -44,6 +46,8 @@ const TIMEOUTS = {
   health: 2_000,
   /** Groq is genuinely slow; this is a ceiling, not an expectation. */
   chat: 60_000,
+  /** A week of meals in one answer, plus the agent's one repair. */
+  mealPlan: 110_000,
   vision: 30_000,
   retrieve: 10_000,
 } as const;
@@ -186,6 +190,11 @@ class AgentClient {
 
   enrichRecipe(request: EnrichRecipeRequest): Promise<EnrichRecipeResponse> {
     return this.post('/v1/recipes/enrich', request, TIMEOUTS.chat);
+  }
+
+  /** A plan already checked against the allergies and diets sent with it. */
+  generateMealPlan(request: MealPlanRequest): Promise<MealPlanResponse> {
+    return this.post('/v1/meal-plans/generate', request, TIMEOUTS.mealPlan);
   }
 
   recognizeImage(request: VisionRequest): Promise<VisionResponse> {

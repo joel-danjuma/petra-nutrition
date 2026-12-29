@@ -8,7 +8,7 @@ import {
   PantryItem, CreatePantryItem, UpdatePantryItem, PantrySearch, PantrySearchResponse, PantryStats,
   BarcodeRecognition, ImageRecognition, RecognitionResult, ReceiptResult,
   MealPlan, CreateMealPlan, UpdateMealPlan, MealPlanSearch, MealPlanSearchResponse,
-  MealPlanGenerationRequest, QuickMealSuggestion,
+  GenerateMealPlanBody, GeneratedMealPlan, QuickMealSuggestion,
   ShoppingList, CreateShoppingList, UpdateShoppingList, ShoppingListSearch, ShoppingListSearchResponse,
   GenerateShoppingList, BulkUpsertShoppingListItems,
   ChatSession, CreateChatSession, ChatSessionSearch, ChatSessionSearchResponse,
@@ -21,6 +21,9 @@ import {
  * 60s for a chat turn; this leaves room for the API's own work on either side.
  */
 export const GENERATION_TIMEOUT_MS = 90_000;
+
+/** A week of meals takes longer; just over the API's own limit for one. */
+export const MEAL_PLAN_TIMEOUT_MS = 120_000;
 
 /** `POST /chat/message` and `/chat/stream`: the text, and where it belongs. */
 export interface ChatMessageRequest {
@@ -208,9 +211,9 @@ export class PetraApiEndpoints {
     delete: (id: string): Promise<void> =>
       this.client.delete(`/meal-plans/${id}`),
 
-    generate: (data: MealPlanGenerationRequest): Promise<MealPlan> =>
+    generate: (data: GenerateMealPlanBody): Promise<GeneratedMealPlan> =>
       this.client.post('/meal-plans/generate', data, {
-        timeoutMs: GENERATION_TIMEOUT_MS,
+        timeoutMs: MEAL_PLAN_TIMEOUT_MS,
       }),
 
     quickSuggestion: (data: QuickMealSuggestion): Promise<Recipe[]> =>

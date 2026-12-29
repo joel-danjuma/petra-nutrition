@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { MealPlanResponse, PlannedMeal } from '@petra/agent-contract';
 import { MealTypeSchema } from './enums';
 import { RecipeSchema, NutritionSchema, Nutrition } from './recipe';
 
@@ -110,3 +111,29 @@ export interface MealPlanNutritionSummary {
     nutrition: Nutrition;
   }>;
 }
+
+/** `POST /meal-plans/generate`, as the API reads it. Nothing is saved. */
+export interface GenerateMealPlanBody {
+  days: number;
+  preferences?: { notes?: string };
+}
+
+/** What a recipe card needs, as `GET /meal-plans` also sends it. */
+export interface RecipeCard {
+  id: string;
+  title: string;
+  imageUrl: string | null;
+  prepTime: number | null;
+  cookTime: number | null;
+  totalTime: number | null;
+  servings: number;
+  dietaryTags?: string[];
+  nutrition?: { calories: number; protein: number } | null;
+}
+
+/** `recipe` is null for a dish the planner wrote: there is no page to open. */
+export type GeneratedMeal = PlannedMeal & { recipe: RecipeCard | null };
+
+export type GeneratedMealPlan = Omit<MealPlanResponse, 'days'> & {
+  days: Array<{ day: number; meals: GeneratedMeal[] }>;
+};

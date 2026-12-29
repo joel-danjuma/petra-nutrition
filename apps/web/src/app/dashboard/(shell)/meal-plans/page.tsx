@@ -5,14 +5,15 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Calendar, Copy, Loader2, Sparkles, Trash2 } from 'lucide-react';
 import {
-  GENERATION_TIMEOUT_MS,
   errorMessage,
   isPremiumRequired,
   useApi,
   useAuth,
+  type GeneratedMealPlan,
 } from '@petra/shared';
 import toast from 'react-hot-toast';
 
+import { PlanResult } from '@/components/app/plan-result';
 import { controlClass, Field, Sheet } from '@/components/app/sheet';
 import { planSummary, WeekGrid } from '@/components/app/week';
 import { EmptyState, Segmented } from '@/components/ds';
@@ -219,9 +220,8 @@ export default function WeekPage() {
 }
 
 /**
- * Ask Petra for a plan. The API returns the plan as text rather than saving
- * it (MealPlanController.generateMealPlan), so this shows it to read — the
- * same behaviour as before the redesign, just legible.
+ * Ask Petra for a plan and show it as recipe cards. The API does not save it
+ * (MealPlanController.generateMealPlan), so closing the sheet discards it.
  */
 function PlanSheet({
   open,
@@ -236,24 +236,16 @@ function PlanSheet({
   const [days, setDays] = useState<'1' | '3' | '7'>(premium ? '7' : '1');
   const [notes, setNotes] = useState('');
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<string | null>(null);
+  const [result, setResult] = useState<GeneratedMealPlan | null>(null);
 
   const generate = async () => {
     setBusy(true);
     try {
-      const plan = await api.client.post<{
-        content: string;
-        structuredData?: unknown;
-      }>(
-        '/meal-plans/generate',
-        {
+      setResult(
+        await api.mealPlans.generate({
           days: Number(days),
           preferences: notes.trim() ? { notes: notes.trim() } : undefined,
-        },
-        { timeoutMs: GENERATION_TIMEOUT_MS }
-      );
-      setResult(
-        plan.content || JSON.stringify(plan.structuredData, null, 2)
+        })
       );
     } catch (err) {
       toast.error(
@@ -274,6 +266,7 @@ function PlanSheet({
       open={open}
       onOpenChange={close}
       title={result ? 'Your plan' : 'Plan the week'}
+      className={result ? 'sm:w-[min(860px,calc(100vw-32px))]' : undefined}
       description={
         result
           ? undefined
@@ -305,9 +298,7 @@ function PlanSheet({
       }
     >
       {result ? (
-        <div className="whitespace-pre-wrap rounded-sm bg-surface-soft p-md text-body-md leading-relaxed text-ink">
-          {result}
-        </div>
+        <PlanResult plan={result} />
       ) : (
         <div className="flex flex-col gap-md">
           <div className="flex flex-col gap-1.5">
