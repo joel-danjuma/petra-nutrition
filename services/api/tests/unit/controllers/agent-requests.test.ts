@@ -19,7 +19,11 @@ import { prismaMock } from '../../setup';
  */
 
 jest.mock('../../../src/services/agent-client', () => ({
-  agentClient: { chat: jest.fn(), chatStream: jest.fn() },
+  agentClient: {
+    chat: jest.fn(),
+    chatStream: jest.fn(),
+    generateMealPlan: jest.fn(),
+  },
 }));
 
 const chat = agentClient.chat as jest.MockedFunction<typeof agentClient.chat>;
@@ -76,20 +80,95 @@ describe('agent requests carry the profile allergies', () => {
     expect(sent().options).toBeUndefined();
   });
 
-  it('meal-plan generation', async () => {
-    await new MealPlanController().generateMealPlan(
-      request({
-        days: 1,
-        pantryItems: ['rice'],
-        preferences: { dietaryRestrictions: ['halal'] },
-      }),
-      response()
-    );
+  describe('meal-plan generation', () => {
+    const generate = agentClient.generateMealPlan as jest.MockedFunction<
+      typeof agentClient.generateMealPlan
+    >;
+    const data = (res: Response) =>
+      (res.json as jest.Mock).mock.calls[0][0].data;
 
-    expect(sent().context?.allergies).toEqual(['peanuts']);
-    expect(sent().context?.dietaryRestrictions).toEqual(['halal']);
-    // FREE: the request's pantry is not a way around the tier.
-    expect(sent().context?.pantryNames).toEqual([]);
+    beforeEach(() => {
+      generate.mockReset();
+      generate.mockResolvedValue({
+        days: [
+          {
+            day: 1,
+            meals: [
+              { slot: 'lunch', title: 'Bean salad', ingredients: ['beans'] },
+              {
+                slot: 'dinner',
+                title: 'Tarka dal',
+                recipeId: 'dal',
+                ingredients: ['lentils'],
+              },
+            ],
+          },
+        ],
+        notes: [],
+        compromises: [],
+      });
+      prismaMock.recipe.findMany.mockResolvedValue([
+        { id: 'dal', title: 'Tarka dal', imageUrl: 'https://x/dal.jpg' },
+      ] as never);
+    });
+
+    it('uses the planning endpoint, with the profile as the floor', async () => {
+      await new MealPlanController().generateMealPlan(
+        request({
+          days: 1,
+          pantryItems: ['rice'],
+          preferences: { dietaryRestrictions: ['halal'], notes: ' quick ' },
+        }),
+        response()
+      );
+
+      expect(chat).not.toHaveBeenCalled();
+      expect(generate.mock.calls[0][0]).toMatchObject({
+        days: 1,
+        allergies: ['peanuts'],
+        dietaryRestrictions: ['halal'],
+        // FREE: the request's pantry is not a way around the tier.
+        pantry: [],
+        notes: 'quick',
+        ownerId: 'u1',
+      });
+    });
+
+    it("treats the mobile app's typed preferences as diets too", async () => {
+      await new MealPlanController().generateMealPlan(
+        request({ days: 1, preferences: 'Vegetarian, low-carb' }),
+        response()
+      );
+
+      expect(generate.mock.calls[0][0]).toMatchObject({
+        dietaryRestrictions: ['Vegetarian', 'low-carb'],
+        notes: 'Vegetarian, low-carb',
+      });
+    });
+
+    it('returns meals with card details for library recipes only', async () => {
+      const res = response();
+      await new MealPlanController().generateMealPlan(request({ days: 1 }), res);
+
+      const [salad, dal] = data(res).days[0].meals;
+      expect(salad).toMatchObject({ title: 'Bean salad', recipe: null });
+      expect(dal.recipe).toMatchObject({ imageUrl: 'https://x/dal.jpg' });
+    });
+
+    it('says so when the profile could not be read', async () => {
+      prismaMock.userProfile.findUnique.mockRejectedValue(new Error('down'));
+      const res = response();
+      await new MealPlanController().generateMealPlan(request({ days: 1 }), res);
+
+      expect(data(res).compromises[0]).toMatch(/allergies and diet were not/);
+    });
+
+    it.each([[0], [15], ['many'], [1.5]])('refuses days: %p', async days => {
+      await expect(
+        new MealPlanController().generateMealPlan(request({ days }), response())
+      ).rejects.toMatchObject({ statusCode: 400 });
+      expect(generate).not.toHaveBeenCalled();
+    });
   });
 
   it('quick suggestion', async () => {

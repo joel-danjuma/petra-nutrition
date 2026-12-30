@@ -1,7 +1,35 @@
 import { prisma } from '../database';
 import { logger } from '../utils/logger';
 
+/**
+ * Enough to render a recipe card without a second request — Today's hero and
+ * the plan's meal cards both need imagery, servings and macros, not just a
+ * title and a duration.
+ */
+const RECIPE_CARD = {
+  id: true,
+  title: true,
+  imageUrl: true,
+  prepTime: true,
+  cookTime: true,
+  totalTime: true,
+  servings: true,
+  dietaryTags: true,
+  nutrition: { select: { calories: true, protein: true } },
+} as const;
+
 export class MealPlanService {
+  /** Card details for library recipes, by id. */
+  async recipeCards(ids: string[]) {
+    const recipes = ids.length
+      ? await prisma.recipe.findMany({
+          where: { id: { in: [...new Set(ids)] } },
+          select: RECIPE_CARD,
+        })
+      : [];
+    return new Map(recipes.map(r => [r.id, r]));
+  }
+
   async getMealPlans(userId: string, filters: any = {}) {
     const {
       query,
@@ -32,20 +60,7 @@ export class MealPlanService {
             meals: {
               include: {
                 recipe: {
-                  // Enough to render a recipe card without a second request —
-                  // Today's hero and the plan's meal cards both need imagery,
-                  // servings and macros, not just a title and a duration.
-                  select: {
-                    id: true,
-                    title: true,
-                    imageUrl: true,
-                    prepTime: true,
-                    cookTime: true,
-                    totalTime: true,
-                    servings: true,
-                    dietaryTags: true,
-                    nutrition: { select: { calories: true, protein: true } },
-                  },
+                  select: RECIPE_CARD,
                 },
               },
               orderBy: [{ date: 'asc' }, { mealType: 'asc' }],

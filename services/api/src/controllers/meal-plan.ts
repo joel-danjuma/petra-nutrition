@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import { mealPlanRequestSchema, type MealSlot } from '@petra/agent-contract';
 import { MealPlanService } from '../services/meal-plan';
 import { agentClient } from '../services/agent-client';
 import {
@@ -18,6 +19,32 @@ function mealPlanAdditions(pantryItems: unknown, preferences: unknown) {
     ...(preferences && typeof preferences === 'object' ? preferences : {}),
     pantryNames: pantryItems,
   });
+}
+
+const PLAN_SLOTS: MealSlot[] = ['breakfast', 'lunch', 'dinner'];
+
+const PROFILE_UNREAD =
+  'Your profile could not be read, so allergies and diet were not checked. ' +
+  'Check every dish before you cook it.';
+
+/**
+ * What the caller typed, as one line of wishes for the planner. The web sends
+ * `{ notes }`; the mobile app sends its "Dietary preferences" box as a string.
+ */
+function planWishes(preferences: unknown, goals: unknown): string | undefined {
+  const typed =
+    preferences && typeof preferences === 'object'
+      ? (preferences as Record<string, unknown>).notes
+      : preferences;
+  const parts = [typed, goals].filter(
+    (p): p is string => typeof p === 'string' && p.trim() !== ''
+  );
+  return parts.length
+    ? parts
+        .map(p => p.trim())
+        .join('. ')
+        .slice(0, 500)
+    : undefined;
 }
 
 export class MealPlanController {
@@ -135,7 +162,15 @@ export class MealPlanController {
 
   async generateMealPlan(req: Request, res: Response) {
     const userId = req.user!.id;
-    const { days = 1, preferences, pantryItems, goals } = req.body;
+    const { preferences, pantryItems, goals } = req.body;
+
+    const parsedDays = mealPlanRequestSchema.shape.days.safeParse(
+      req.body.days ?? 1
+    );
+    if (!parsedDays.success) {
+      throw new ValidationError('days must be a whole number from 1 to 14');
+    }
+    const days = parsedDays.data;
 
     const isPremium = req.user!.subscriptionTier === 'PREMIUM';
     if (days > 1 && !isPremium) {
@@ -143,33 +178,60 @@ export class MealPlanController {
     }
 
     try {
-      const messages = [
-        {
-          role: 'user' as const,
-          content: `Generate a ${days}-day meal plan${preferences ? ` with these preferences: ${JSON.stringify(preferences)}` : ''}${pantryItems?.length ? `. Use these pantry items when possible: ${pantryItems.join(', ')}` : ''}${goals ? `. Health goals: ${goals}` : ''}. Include breakfast, lunch, dinner, and snacks for each day. Format as structured JSON.`,
-        },
-      ];
-
       // The request's pantry and diet ride along as additions: they can add
-      // to the profile, never stand in for it. This path used to send
-      // `allergies: []` for a plan of up to fourteen days of meals.
-      const aiResponse = await agentClient.chat({
-        messages,
-        ...(await buildCallerContext(
-          req.user!,
-          mealPlanAdditions(pantryItems, preferences)
-        )),
+      // to the profile, never stand in for it. The mobile box is labelled
+      // "Dietary preferences", so what is typed there counts as a diet too.
+      const { context } = await buildCallerContext(
+        req.user!,
+        mealPlanAdditions(
+          pantryItems,
+          typeof preferences === 'string'
+            ? { dietaryRestrictions: preferences.split(',') }
+            : preferences
+        )
+      );
+      const profile = context.userPreferences as
+        | { householdSize?: number | null; cuisinePreferences?: string[] }
+        | undefined;
+
+      // The planning endpoint, not a chat message asking for JSON: the agent
+      // checks every meal against the allergies and diets before answering.
+      const plan = await agentClient.generateMealPlan({
+        days,
+        slots: PLAN_SLOTS,
+        servings: Math.min(12, Math.max(1, profile?.householdSize ?? 2)),
+        pantry: context.pantryNames,
+        allergies: context.allergies,
+        dietaryRestrictions: context.dietaryRestrictions,
+        healthGoals: context.healthGoals,
+        cuisinePreferences: profile?.cuisinePreferences ?? [],
+        notes: planWishes(preferences, goals),
+        ownerId: userId,
       });
+
+      const recipes = await this.mealPlanService.recipeCards(
+        plan.days.flatMap(d => d.meals.flatMap(m => m.recipeId ?? []))
+      );
+      // `GeneratedMealPlan` in @petra/shared is this shape, for the clients.
+      const data = {
+        days: plan.days.map(d => ({
+          day: d.day,
+          meals: d.meals.map(m => ({
+            ...m,
+            recipe: (m.recipeId && recipes.get(m.recipeId)) || null,
+          })),
+        })),
+        notes: plan.notes,
+        compromises: context.profileUnavailable
+          ? [PROFILE_UNREAD, ...plan.compromises]
+          : plan.compromises,
+      };
 
       logger.info('Meal plan generated via AI', { userId, days });
 
       res.json({
         success: true,
-        data: {
-          content: aiResponse.content,
-          structuredData: aiResponse.structuredData,
-          days,
-        },
+        data,
         metadata: { timestamp: new Date().toISOString() },
       });
     } catch (error) {

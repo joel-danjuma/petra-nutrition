@@ -12,7 +12,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { CalendarDays, Lock } from 'lucide-react-native';
 import { router } from 'expo-router';
 import {
-  GENERATION_TIMEOUT_MS,
+  MEAL_PLAN_TIMEOUT_MS,
   errorMessage,
   isPremium,
   useApi,
@@ -111,7 +111,7 @@ export default function PlanScreen() {
       await api.client.post(
         '/meal-plans/generate',
         { days: numDays, preferences },
-        { timeoutMs: GENERATION_TIMEOUT_MS }
+        { timeoutMs: MEAL_PLAN_TIMEOUT_MS }
       );
       setShowGenerateModal(false);
       setDays('3');
