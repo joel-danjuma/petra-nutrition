@@ -1,70 +1,112 @@
 """The chat graph: each node called directly, then the graph and the route, over the fakes."""
 
+import json
 from dataclasses import replace
 from typing import Any
 
 import pytest
 from jsonschema import Draft7Validator
 
-from fakes import FakeLLM, FakeRecipeStore, FakeRetriever, StoredRecipe, hydrated, ingredients
+from fakes import (
+    FakeFoodDatabase,
+    FakeLLM,
+    FakeModels,
+    FakeRecipeStore,
+    FakeRetriever,
+    RecordingSink,
+    StoredRecipe,
+    hydrated,
+    ingredients,
+)
 from harness import AUTHED, app_with, capture_logs, serve
+from petra_agent import contract
 from petra_agent.chat.graph import (
-    ORDER,
     TracingEnabled,
     build_chat_graph,
     refuse_tracing,
     run_chat_turn,
 )
-from petra_agent.chat.nodes import (
-    ChatDeps,
-    ChatState,
-    build_context,
-    extract_recipe_ref,
-    generate,
-    post_check,
-    retrieve,
-    turn_to_state,
-)
+from petra_agent.chat.nodes import CANNOT_ANSWER, ChatDeps, ChatState, retrieve, turn_to_state
 from petra_agent.chat.tools import TOOLS, get_pantry
 from petra_agent.chat.turn import PROFILE_UNAVAILABLE, Message, Turn
+from petra_agent.chat.turn_context import SINK
+from petra_agent.ports import ModelProvider, ProviderUnavailable, Retriever
 from petra_agent.prompt_store import PROMPTS
 from petra_agent.retrieval import RecipeRetrieval
 
 TURN = Turn(
-    messages=(Message("user", "what can I make tonight?"),),
+    messages=(Message("user", "chicken with pasta please"),),
     user_id="u1",
     pantry_names=("leeks", "potatoes"),
-    allergies=("peanut",),
-    diets=("vegetarian",),
 )
 
-SOUP = hydrated("r-soup", "Leek and potato soup", "leeks", "potatoes", "stock", cuisine="British")
-PIE = hydrated("r-pie", "Leek pie", "leeks", "pastry")
+LINGUINE = hydrated("r-ling", "Chicken linguine", "chicken breast", "linguine", "cream")
+PENNE = hydrated("r-penne", "Penne with chicken", "chicken thighs", "penne", total_time=50)
+BAKE = hydrated("r-bake", "Pasta bake", "chicken", "pasta", "cheddar")
+RAGU = hydrated("r-ragu", "Chicken ragu", "chicken mince", "pappardelle")
+SOUP = hydrated("r-soup", "Noodle-free soup", "chicken stock", "leeks")
+STIR_FRY = hydrated("r-stir", "Chicken stir-fry", "chicken", "peppers", "soy sauce")
+SAUCE = hydrated("r-sauce", "Tomato penne", "penne", "tomatoes")
 
 
-def deps(llm: FakeLLM | None = None, retriever: FakeRetriever | None = None) -> ChatDeps:
+def asked(**fields: Any) -> str:
+    """A router answer. A recipe request unless it says otherwise."""
+    return json.dumps({"wants_recipe": True, **fields})
+
+
+CHICKEN_PASTA = asked(ingredients=["chicken", "pasta"], search="chicken pasta")
+
+
+def written(**changes: Any) -> str:
+    """A compose answer that passes every check for chicken and pasta."""
+    recipe: dict[str, Any] = {
+        "title": "Chicken and tomato penne",
+        "description": "Bright and quick.",
+        "servings": 2,
+        "prepTime": 10,
+        "cookTime": 15,
+        "difficulty": "easy",
+        "ingredients": [
+            {"name": "chicken breast", "amount": 300, "unit": "g"},
+            {"name": "penne pasta", "amount": 200, "unit": "g"},
+            {"name": "tomatoes", "amount": 3, "unit": "whole"},
+            {"name": "olive oil", "amount": 1, "unit": "tbsp"},
+        ],
+        "instructions": [
+            {"step": 1, "instruction": "Boil the penne for ten minutes, then drain."},
+            {"step": 2, "instruction": "Fry the chicken in the oil until browned through."},
+            {"step": 3, "instruction": "Add the tomatoes, simmer, and toss with the penne."},
+        ],
+        "used": [1],
+    }
+    return json.dumps({**recipe, **changes})
+
+
+def models(
+    router: str = CHICKEN_PASTA,
+    *respond: Any,
+    compose: tuple[Any, ...] = (),
+) -> FakeModels:
+    llm = FakeModels()
+    llm.script("router", router, tokens_per_call=5)
+    llm.script("respond", *(respond or ("Here you are.",)), tokens_per_call=42)
+    if compose:
+        llm.script("compose", *compose, tokens_per_call=100)
+    return llm
+
+
+def deps(llm: ModelProvider, *recipes: Any, retriever: Retriever | None = None) -> ChatDeps:
     return ChatDeps(
-        retrieval=RecipeRetrieval(retriever or FakeRetriever(SOUP, PIE)),
-        models=llm or FakeLLM(default="Try the soup."),
+        retrieval=RecipeRetrieval(retriever or FakeRetriever(*recipes)),
+        models=llm,
         prompts=PROMPTS,
     )
 
 
-def start(turn: Turn = TURN) -> ChatState:
-    return {"turn": turn_to_state(turn)}
-
-
-async def through(node: str, d: ChatDeps, turn: Turn = TURN) -> ChatState:
-    """State after running the nodes up to and including ``node``, each called directly."""
-    s = start(turn)
-    s.update(await retrieve(s, d))
-    if node == "retrieve":
-        return s
-    s.update(build_context(s, d))
-    if node == "build_context":
-        return s
-    s.update(await generate(s, d))
-    return s
+def prompt_for(llm: FakeModels, role: Any) -> str:
+    """The system prompt of the last call to ``role``."""
+    model = llm._models[role]
+    return model.calls[-1][0].content
 
 
 # ---------------------------------------------------------------- tools
@@ -83,162 +125,340 @@ def test_each_tool_has_a_valid_json_schema() -> None:
         assert spec.description
 
 
-# ---------------------------------------------------------------- retrieve
+# ---------------------------------------------------------------- library recipes first
 
 
-async def test_retrieve_searches_for_the_latest_message_with_the_cooks_profile() -> None:
-    retriever = FakeRetriever(SOUP, PIE)
+async def test_a_recipe_request_is_answered_with_up_to_three_that_have_everything_named() -> None:
+    llm = models()
+
+    reply = await run_chat_turn(TURN, deps(llm, SOUP, LINGUINE, STIR_FRY, PENNE, BAKE, RAGU))
+
+    # Soup has only chicken stock; the stir-fry has no pasta. A fourth match is not shown.
+    assert reply.recipe_ids == ("r-ling", "r-penne", "r-bake")
+    assert (reply.type, reply.recipe_id, reply.recipe) == ("recipe_suggestion", "r-ling", None)
+    said = prompt_for(llm, "respond")
+    assert '"Chicken linguine" 20 min' in said
+    assert "Chicken ragu" not in said and "stir-fry" not in said
+
+
+async def test_the_cards_do_not_depend_on_what_the_model_writes() -> None:
+    reply = await run_chat_turn(TURN, deps(models(CHICKEN_PASTA, "Lovely choice."), LINGUINE))
+
+    assert reply.recipe_ids == ("r-ling",)
+    assert reply.content == "Lovely choice."
+
+
+async def test_a_time_limit_rules_out_slow_recipes_and_ones_without_a_time() -> None:
+    router = asked(ingredients=["chicken", "pasta"], max_minutes=30)
+    untimed = hydrated("r-0", "Untimed chicken pasta", "chicken", "pasta", total_time=0)
+
+    reply = await run_chat_turn(TURN, deps(models(router), untimed, PENNE, LINGUINE))
+
+    assert reply.recipe_ids == ("r-ling",)
+
+
+async def test_a_way_of_cooking_is_recognised_from_the_method() -> None:
+    noodles = hydrated("r-mein", "Chow mein", "chicken", "egg noodles")
+    retriever = FakeRetriever(noodles)
+    router = asked(ingredients=["chicken"], dish="stir-fry")
+
+    retriever.methods = ("Stir-fry the chicken over a high heat.",)
+    found = await run_chat_turn(TURN, deps(models(router), retriever=retriever))
+    retriever.methods = ("Boil everything.",)
+    missed = await run_chat_turn(
+        TURN,
+        deps(models(router, compose=(ProviderUnavailable("down"),)), retriever=retriever),
+    )
+
+    assert found.recipe_ids == ("r-mein",) and found.compromises == ()
+    assert any("closest" in note for note in missed.compromises)
+
+
+async def test_what_can_i_make_is_held_to_the_pantry() -> None:
+    far = hydrated("r-far", "Feast", "lamb", "figs", "saffron", "almonds")
+    near = hydrated("r-near", "Leek mash", "leeks", "potatoes", "cream")
+
+    reply = await run_chat_turn(TURN, deps(models(asked(from_pantry=True)), far, near))
+
+    assert reply.recipe_ids == ("r-near",)
+
+
+async def test_something_else_does_not_repeat_what_was_offered() -> None:
     turn = replace(
         TURN,
         messages=(
-            Message("user", "soup?"),
-            Message("assistant", "Sure."),
-            Message("user", "leeks"),
+            Message("user", "chicken pasta"),
+            Message("assistant", "Try the Chicken linguine tonight."),
+            Message("user", "something else"),
         ),
-        max_retrieved=1,
     )
+    router = asked(ingredients=["chicken", "pasta"], something_else=True)
 
-    update = await retrieve(start(turn), deps(retriever=retriever))
+    reply = await run_chat_turn(turn, deps(models(router), LINGUINE, PENNE))
 
-    [asked] = retriever.queries
-    assert asked.text == "leeks"
-    assert asked.limit == 1
-    assert asked.where.owner_id == "u1"
-    assert {"peanut", "peanuts", "chicken"} <= asked.where.blocked_terms
-    assert ("leeks",) in asked.pantry_terms
-    assert [r["id"] for r in update["retrieved"]] == ["r-soup"]
+    assert reply.recipe_ids == ("r-penne",)
 
 
-async def test_no_retrieval_when_the_caller_asks_for_none() -> None:
-    retriever = FakeRetriever(SOUP)
+async def test_the_search_carries_the_profile_and_what_was_ruled_out() -> None:
+    retriever = FakeRetriever(LINGUINE)
+    turn = replace(TURN, allergies=("peanut",), diets=("halal",))
+    router = asked(ingredients=["chicken", "pasta"], avoid=["mushroom"], search="chicken pasta")
 
-    update = await retrieve(start(replace(TURN, max_retrieved=0)), deps(retriever=retriever))
+    await run_chat_turn(turn, deps(models(router), retriever=retriever))
 
-    assert update == {"retrieved": []} and retriever.queries == []
+    query = retriever.queries[0]
+    assert (query.text, query.where.owner_id) == ("chicken pasta", "u1")
+    assert {"peanuts", "bacon", "mushrooms"} <= query.where.blocked_terms
+    # Linguine is pasta, so the search ranks it as pasta.
+    assert ("linguine",) in query.pantry_terms and ("leeks",) not in query.pantry_terms
 
 
-async def test_a_failed_search_still_lets_the_turn_answer() -> None:
-    retriever = FakeRetriever(SOUP)
+async def test_a_relaxed_diet_never_reaches_a_card() -> None:
+    # FakeRetriever does not filter, as a search whose diet was relaxed would not.
+    turn = replace(TURN, diets=("vegetarian",))
+    router = asked(ingredients=["pasta"])
+
+    reply = await run_chat_turn(turn, deps(models(router), LINGUINE, SAUCE))
+
+    assert reply.recipe_ids == ("r-sauce",)
+
+
+# ---------------------------------------------------------------- composing
+
+
+async def test_when_nothing_fits_one_recipe_is_stitched_from_the_parts() -> None:
+    llm = models(compose=(written(used=[1, 2]),))
+    retriever = FakeRetriever(STIR_FRY, SAUCE, SOUP)
+    retriever.methods = ("Slice the chicken thinly across the grain.",)
+
+    reply = await run_chat_turn(TURN, deps(llm, retriever=retriever))
+
+    assert (reply.type, reply.recipe_ids) == ("generated_recipe", ())
+    assert reply.recipe is not None and reply.recipe.title == "Chicken and tomato penne"
+    # One source for the chicken, another for the pasta; ids are set in code.
+    assert reply.recipe.inspired_by == ("r-stir", "r-sauce")
+    assert [i.staple for i in reply.recipe.ingredients] == [False, False, False, True]
+    assert "Built from ideas in Chicken stir-fry and Tomato penne." in reply.assumptions
+    sources = prompt_for(llm, "compose")
+    assert "1. Chicken stir-fry" in sources and "2. Tomato penne" in sources
+    assert "Slice the chicken thinly" in sources
+    assert reply.tokens_used == 142
+    assert "Every ingredient: chicken breast, penne pasta" in prompt_for(llm, "respond")
+
+
+async def test_with_no_library_at_all_it_is_written_from_scratch_and_says_so() -> None:
+    retriever = FakeRetriever()
     retriever.fail = RuntimeError("database gone")
 
     with capture_logs() as logs:
-        update = await retrieve(start(), deps(retriever=retriever))
+        reply = await run_chat_turn(
+            TURN, deps(models(compose=(written(used=[]),)), retriever=retriever)
+        )
 
-    assert update == {"retrieved": []}
-    assert [e["event"] for e in logs] == ["retrieval failed; answering without library recipes"]
-
-
-# ---------------------------------------------------------------- build_context
-
-
-async def test_the_system_prompt_carries_the_profile_and_the_recipes() -> None:
-    s = await through("build_context", deps())
-
-    system, user = s["llm_messages"]
-    assert user == {"role": "user", "content": "what can I make tonight?"}
-    assert system["role"] == "system"
-    text = system["content"]
-    assert "Pantry: leeks, potatoes" in text
-    assert "ALLERGIES: peanut" in text
-    assert "Dietary restrictions: vegetarian" in text
-    assert '[r-soup] "Leek and potato soup" (British) 20 min' in text
-    assert "| already have: leeks, potatoes | needs: stock" in text
-    assert "{{" not in text
-    assert s["prompt"] == {"id": "chat_system", "version": 1}
+    assert reply.recipe is not None and reply.recipe.inspired_by == ()
+    assert any("from scratch" in note for note in reply.assumptions)
+    assert "retrieval failed; answering without library recipes" in [e["event"] for e in logs]
 
 
-async def test_an_unavailable_profile_is_named_in_the_prompt() -> None:
-    plain = await through("build_context", deps())
-    unknown = await through("build_context", deps(), replace(TURN, profile_unavailable=True))
+async def test_a_new_recipe_is_written_when_that_is_what_they_asked_for() -> None:
+    router = asked(ingredients=["chicken", "pasta"], write_new=True)
 
-    assert "could not check allergies" not in plain["llm_messages"][0]["content"]
-    assert "could not check allergies" in unknown["llm_messages"][0]["content"]
+    reply = await run_chat_turn(TURN, deps(models(router, compose=(written(),)), LINGUINE))
 
-
-async def test_with_nothing_retrieved_the_prompt_says_so() -> None:
-    s = await through("build_context", deps(retriever=FakeRetriever()))
-
-    assert "(no library recipe matched)" in s["llm_messages"][0]["content"]
+    assert reply.type == "generated_recipe"
 
 
-# ---------------------------------------------------------------- generate
+async def test_a_recipe_that_fails_its_checks_twice_is_never_shown() -> None:
+    bad = written(title="Chicken penne with peanuts")
+    turn = replace(TURN, allergies=("peanut",))
+
+    reply = await run_chat_turn(turn, deps(models(compose=(bad, bad)), STIR_FRY, SOUP))
+
+    assert reply.recipe is None
+    # The nearest library recipe instead, called that.
+    assert reply.recipe_ids == ("r-stir",)
+    assert any("closest" in note for note in reply.compromises)
 
 
-async def test_generate_asks_the_respond_role_and_keeps_a_known_recipe() -> None:
-    llm = FakeLLM("The leek and potato soup uses what you have. [recipe:R-SOUP]")
-
-    s = await through("generate", deps(llm))
-
-    assert [role for role, _ in llm.calls] == ["respond"]
-    assert s["reply"]["content"] == "The leek and potato soup uses what you have."
-    assert (s["reply"]["type"], s["reply"]["recipe_id"]) == ("recipe_suggestion", "r-soup")
-    assert (s["reply"]["model_id"], s["reply"]["tokens_used"]) == ("fake-llm", 42)
-    assert (s["reply"]["prompt_id"], s["reply"]["prompt_version"]) == ("chat_system", 1)
-
-
-async def test_an_invented_recipe_id_is_dropped() -> None:
-    s = await through("generate", deps(FakeLLM("Try my famous stew. [recipe:r-stew]")))
-
-    assert s["reply"]["content"] == "Try my famous stew."
-    assert (s["reply"]["type"], s["reply"]["recipe_id"]) == ("text", None)
-
-
-async def test_an_unavailable_profile_becomes_a_compromise() -> None:
-    s = await through("generate", deps(), replace(TURN, profile_unavailable=True))
-
-    assert s["reply"]["compromises"] == (PROFILE_UNAVAILABLE,)
-
-
-@pytest.mark.parametrize(
-    ("text", "expected"),
-    [
-        ("Soup! [recipe:a]", ("Soup!", "a")),
-        ("Soup! [recipe: A ]", ("Soup!", "a")),
-        ("[recipe:x] Soup [recipe:a]", ("Soup", "a")),
-        ("No marker.", ("No marker.", None)),
-    ],
-)
-def test_recipe_markers_are_matched_against_the_candidates(
-    text: str, expected: tuple[str, str | None]
+async def test_a_recipe_that_takes_too_long_gives_way_to_the_closest(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert extract_recipe_ref(text, ["a", "b"]) == expected
+    monkeypatch.setattr("petra_agent.chat.compose.COMPOSE_TIMEOUT_S", 0.0)
+
+    reply = await run_chat_turn(TURN, deps(models(compose=(written(),)), STIR_FRY))
+
+    assert (reply.recipe, reply.recipe_ids) == (None, ("r-stir",))
 
 
-async def test_post_check_passes_the_reply_through_for_now() -> None:
-    s = await through("generate", deps())
+async def test_with_neither_a_recipe_nor_a_library_the_reply_does_not_invent_one() -> None:
+    llm = models(compose=(ProviderUnavailable("down"),))
 
-    assert post_check(s, deps()) == {}
+    reply = await run_chat_turn(TURN, deps(llm))
+
+    assert (reply.type, reply.recipe_ids, reply.recipe) == ("text", (), None)
+    assert "Do not write a recipe" in prompt_for(llm, "respond")
+
+
+async def test_a_composed_recipe_carries_grounded_nutrition_when_there_is_any() -> None:
+    d = replace(deps(models(compose=(written(),))), foods=FakeFoodDatabase({}))
+
+    reply = await run_chat_turn(TURN, d)
+
+    # Only the olive oil is in the staple table: a floor, and it says so.
+    assert reply.nutrition is not None and reply.nutrition.estimated
+
+
+# ---------------------------------------------------------------- allergies and diet
+
+
+async def test_gluten_free_and_asking_for_pasta_gets_gluten_free_pasta() -> None:
+    turn = replace(TURN, diets=("gluten-free",))
+    good = json.loads(written())
+    good["ingredients"][1]["name"] = "gluten-free penne pasta"
+    llm = models(compose=(written(), json.dumps(good)))
+
+    reply = await run_chat_turn(turn, deps(llm, LINGUINE, STIR_FRY))
+
+    # No library card: linguine is gluten, and so is the soy sauce.
+    assert reply.recipe is not None
+    assert "gluten-free penne pasta" in [i.name for i in reply.recipe.ingredients]
+    assert any("gluten-free pasta" in note for note in reply.compromises)
+    assert "Must contain: chicken, gluten-free pasta" in prompt_for(llm, "compose")
+
+
+async def test_an_allergen_they_ask_for_is_left_out_and_explained() -> None:
+    curry = hydrated("r-curry", "Chickpea curry", "chickpeas", "rice")
+    turn = replace(TURN, allergies=("shellfish",))
+    router = asked(ingredients=["prawn"], dish="curry")
+
+    reply = await run_chat_turn(
+        turn, deps(models(router, "I left out the prawns. Try the chickpea curry."), curry)
+    )
+
+    assert reply.recipe_ids == ("r-curry",)
+    [note] = reply.compromises
+    assert "prawn" in note and "shellfish" in note
+    assert reply.content.startswith("I left out the prawns")
+
+
+async def test_a_reply_that_offers_an_allergen_is_rewritten() -> None:
+    turn = replace(TURN, allergies=("peanut",))
+    llm = models(CHICKEN_PASTA, "Lovely with a handful of peanuts.", "Lovely with basil.")
+
+    with capture_logs() as logs:
+        reply = await run_chat_turn(turn, deps(llm, LINGUINE))
+
+    assert reply.content == "Lovely with basil."
+    assert "peanut" not in repr(logs)
+
+
+async def test_a_reply_that_still_offers_an_allergen_is_replaced() -> None:
+    turn = replace(TURN, allergies=("peanut",))
+    unsafe = "Scatter over peanuts."
+
+    cards = await run_chat_turn(turn, deps(models(CHICKEN_PASTA, unsafe, unsafe), LINGUINE))
+    question = await run_chat_turn(turn, deps(models('{"wants_recipe": false}', unsafe, unsafe)))
+    down = await run_chat_turn(
+        turn, deps(models(CHICKEN_PASTA, unsafe, ProviderUnavailable("down")), LINGUINE)
+    )
+
+    assert cards.content == down.content == "Here's what fits from the library: Chicken linguine."
+    assert question.content == CANNOT_ANSWER
+
+
+async def test_a_streamed_allergen_is_never_sent() -> None:
+    turn = replace(TURN, allergies=("peanut",))
+    sink = RecordingSink()
+    token = SINK.set(sink)
+    try:
+        reply = await run_chat_turn(
+            turn,
+            deps(
+                models(CHICKEN_PASTA, "This is quick. Scatter over peanuts. Enjoy.", "All good."),
+                LINGUINE,
+            ),
+        )
+    finally:
+        SINK.reset(token)
+
+    assert sink.text == "This is quick."
+    assert reply.content == "All good."
+    assert [e[1] for e in sink.events if e[0] == "node"] == ["router", "search"]
+
+
+# ---------------------------------------------------------------- not a recipe request
+
+
+async def test_an_ordinary_question_gets_words_and_no_card() -> None:
+    llm = models('{"wants_recipe": false}', "About 74 degrees. [recipe:r-ling]")
+    retriever = FakeRetriever(LINGUINE)
+
+    reply = await run_chat_turn(TURN, deps(llm, retriever=retriever))
+
+    assert (reply.type, reply.recipe_ids, reply.content) == ("text", (), "About 74 degrees.")
+    assert retriever.queries == []
+    assert "have not asked for a recipe" in prompt_for(llm, "respond")
+
+
+async def test_no_retrieval_when_the_caller_asks_for_none() -> None:
+    retriever = FakeRetriever(LINGUINE)
+    state: ChatState = {
+        "turn": turn_to_state(replace(TURN, max_retrieved=0)),
+        "request": {"wants_recipe": True},
+    }
+
+    assert await retrieve(state, deps(models(), retriever=retriever)) == {
+        "retrieved": [],
+        "pool": [],
+    }
+    assert retriever.queries == []
+
+
+async def test_the_system_prompt_carries_the_profile() -> None:
+    llm = models()
+    turn = replace(TURN, allergies=("peanut",), diets=("halal",), profile_unavailable=True)
+
+    reply = await run_chat_turn(turn, deps(llm, LINGUINE))
+
+    said = prompt_for(llm, "respond")
+    assert "Pantry: leeks, potatoes" in said
+    assert "ALLERGIES: peanut" in said and "Dietary restrictions: halal" in said
+    assert "could not check allergies" in said
+    assert "{{" not in said
+    assert reply.compromises == (PROFILE_UNAVAILABLE,)
 
 
 # ---------------------------------------------------------------- the graph
 
 
-async def test_the_graph_runs_the_four_nodes_in_order() -> None:
-    graph = build_chat_graph(deps())
+async def nodes_run(d: ChatDeps) -> list[str]:
+    graph = build_chat_graph(d)
+    start: ChatState = {"turn": turn_to_state(TURN)}
+    return [n async for update in graph.astream(start, stream_mode="updates") for n in update]
 
-    ran = [
-        node async for update in graph.astream(start(), stream_mode="updates") for node in update
+
+async def test_the_graph_composes_only_when_the_library_has_no_answer() -> None:
+    assert await nodes_run(deps(models(), LINGUINE)) == [
+        "understand",
+        "retrieve",
+        "build_context",
+        "generate",
+        "post_check",
     ]
-
-    assert tuple(ran) == ORDER == ("retrieve", "build_context", "generate", "post_check")
+    assert "compose" in await nodes_run(deps(models(compose=(written(),))))
 
 
 async def test_every_response_logs_its_prompt_and_model_and_nothing_personal() -> None:
-    llm = FakeLLM("Make the soup. [recipe:r-soup]", model_id="openai/gpt-oss-20b")
-    turn = replace(TURN, thread_id="session-1")
+    turn = replace(TURN, thread_id="session-1", allergies=("peanut",))
 
     with capture_logs() as logs:
-        reply = await run_chat_turn(turn, deps(llm))
+        await run_chat_turn(turn, deps(models(compose=(written(),)), STIR_FRY))
 
     [line] = [e for e in logs if e["event"] == "chat response"]
-    assert {k: line[k] for k in ("prompt_id", "prompt_version", "model_id")} == {
-        "prompt_id": "chat_system",
-        "prompt_version": 1,
-        "model_id": "openai/gpt-oss-20b",
-    }
-    assert (line["retrieved"], line["recipe_id"], line["thread_id"]) == (2, "r-soup", "session-1")
-    assert reply.recipe_id == "r-soup"
-    for private in ("peanut", "leeks", "what can I make", "Make the soup"):
+    assert (line["prompt_id"], line["prompt_version"]) == ("chat_system", 2)
+    assert (line["model_id"], line["thread_id"]) == ("fake-model", "session-1")
+    assert (line["reply_type"], line["cards"]) == ("generated_recipe", 0)
+    for private in ("peanut", "leeks", "chicken", "Here you are"):
         assert private not in repr(logs)
 
 
@@ -252,40 +472,60 @@ CHAT: dict[str, Any] = {
 }
 
 
-async def test_the_route_answers_with_a_chat_response() -> None:
+async def test_the_route_answers_with_the_library_recipes() -> None:
     store = FakeRecipeStore(
         [
             StoredRecipe("pie", "Leek pie", ingredients("leeks", "pastry")),
             StoredRecipe("gratin", "Leek gratin", ingredients("leeks", "cream")),
+            StoredRecipe("soup", "Leek soup", ingredients("leeks", "potatoes")),
         ]
     )
-    llm = FakeLLM("Leek gratin, no pastry needed. [recipe:gratin]")
+    llm = models(asked(ingredients=["leek"]), "Both are easy.")
 
     async with serve(app_with(store=store, llm=llm)) as agent:
         response = await agent.post("/v1/chat", json=CHAT, headers=AUTHED)
 
     assert response.status_code == 200
-    assert response.json() == {
-        "success": True,
-        "data": {
-            "content": "Leek gratin, no pastry needed.",
-            "type": "recipe_suggestion",
-            "recipeId": "gratin",
-            "model": "fake-llm",
-            "tokensUsed": 42,
-            "assumptions": [],
-            "compromises": [],
-        },
+    data = response.json()["data"]
+    # The pie never got this far: retrieval filtered its pastry for gluten.
+    assert sorted(data.pop("recipeIds")) == ["gratin", "soup"]
+    assert data.pop("recipeId") in ("gratin", "soup")
+    assert data == {
+        "content": "Both are easy.",
+        "type": "recipe_suggestion",
+        "model": "fake-model",
+        "tokensUsed": 42,
+        "assumptions": [],
+        "compromises": [],
     }
-    # The pastry recipe never reached the model: retrieval filtered it for gluten.
-    assert "Leek pie" not in llm.last_prompt
-    assert "Leek gratin" in llm.last_prompt
+
+
+async def test_the_route_answers_with_a_composed_recipe() -> None:
+    llm = models(compose=(written(),))
+
+    async with serve(app_with(store=FakeRecipeStore([]), llm=llm)) as agent:
+        response = await agent.post(
+            "/v1/chat",
+            json={"messages": [{"role": "user", "content": "chicken pasta"}], "user": {"id": "u"}},
+            headers=AUTHED,
+        )
+
+    data = response.json()["data"]
+    contract.ChatResponse.model_validate(data)
+    assert data["type"] == "generated_recipe"
+    assert "recipeId" not in data and "recipeIds" not in data
+    assert data["generatedRecipe"]["instructions"][0] == {
+        "step": 1,
+        "instruction": "Boil the penne for ten minutes, then drain.",
+    }
+    assert data["generatedRecipe"]["difficulty"] == "EASY"
 
 
 async def test_the_route_reports_an_unavailable_profile() -> None:
     body = {**CHAT, "context": {"profileUnavailable": True}}
+    llm = FakeLLM('{"wants_recipe": false}', default="Happy cooking.")
 
-    async with serve(app_with()) as agent:
+    async with serve(app_with(llm=llm)) as agent:
         response = await agent.post("/v1/chat", json=body, headers=AUTHED)
 
     assert response.json()["data"]["compromises"] == [PROFILE_UNAVAILABLE]
@@ -296,5 +536,5 @@ def test_langsmith_tracing_is_refused(monkeypatch: pytest.MonkeyPatch, flag: str
     monkeypatch.setenv(flag, "true")
 
     with pytest.raises(TracingEnabled, match=flag):
-        build_chat_graph(deps())
+        build_chat_graph(deps(models()))
     refuse_tracing({flag: "false"})

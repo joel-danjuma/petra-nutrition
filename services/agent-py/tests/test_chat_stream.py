@@ -29,6 +29,9 @@ CHAT: dict[str, Any] = {
     "options": {"threadId": "session-9"},
 }
 
+# What the router reads in CHAT.
+ROUTED = '{"wants_recipe": true, "ingredients": ["leek"], "search": "leek"}'
+
 STORE = FakeRecipeStore([StoredRecipe("gratin", "Leek gratin", ingredients("leeks", "cream"))])
 
 
@@ -50,7 +53,7 @@ def frames(body: str) -> list[dict[str, Any]]:
 
 
 async def test_a_turn_streams_progress_then_sanitised_chunks_then_done() -> None:
-    llm = FakeLLM("The **leek gratin** suits you. [recipe:gratin]")
+    llm = FakeLLM(ROUTED, "The **leek gratin** suits you. [recipe:gratin]")
     app = app_with(store=STORE, llm=llm)  # Before capturing: create_app configures logging.
 
     with capture_logs() as logs:
@@ -62,16 +65,14 @@ async def test_a_turn_streams_progress_then_sanitised_chunks_then_done() -> None
     assert response.headers["cache-control"] == "no-cache, no-transform"
     assert response.headers["x-accel-buffering"] == "no"
     got = frames(response.text)
-    assert got[0] == {
-        "event": "node",
-        "data": {"node": "search", "label": "Looking through your recipes"},
-    }
+    assert [f["data"]["node"] for f in got if f["event"] == "node"] == ["router", "search"]
+    assert got[1]["data"] == {"node": "search", "label": "Looking through your recipes"}
     chunks = [f["data"]["content"] for f in got if f["event"] == "chunk"]
     [done] = [f for f in got if f["event"] == "done"]
     assert got[-1] is done
     assert "".join(chunks) == done["data"]["content"] == "The leek gratin suits you."
     assert not any("*" in c or "[recipe" in c for c in chunks)
-    assert done["data"]["recipeId"] == "gratin"
+    assert (done["data"]["recipeId"], done["data"]["recipeIds"]) == ("gratin", ["gratin"])
     for frame in got:
         contract.StreamEvent.model_validate(frame)
     [line] = [e for e in logs if e["event"] == "chat response"]
@@ -87,7 +88,7 @@ async def test_the_stream_declares_no_content_length() -> None:
     # 0) makes a real HTTP server refuse every frame after the headers: h11,
     # under uvicorn, raises "Too much data for declared Content-Length". The
     # in-process transport does not enforce it, so assert the header itself.
-    app = app_with(store=STORE, llm=FakeLLM("Leek gratin. [recipe:gratin]"))
+    app = app_with(store=STORE, llm=FakeLLM(ROUTED, "Leek gratin."))
 
     async with serve(app) as agent:
         response = await agent.post("/v1/chat/stream", json=CHAT, headers=AUTHED)
@@ -120,7 +121,7 @@ def test_frames_are_one_data_line_of_json() -> None:
     ],
 )
 async def test_a_failed_turn_ends_in_an_error_frame(error: Exception, message: str) -> None:
-    async with serve(app_with(llm=FakeLLM(error))) as agent:
+    async with serve(app_with(store=STORE, llm=FakeLLM(ROUTED, error))) as agent:
         response = await agent.post("/v1/chat/stream", json=CHAT, headers=AUTHED)
 
     got = frames(response.text)
@@ -205,7 +206,7 @@ def scope(path: str) -> dict[str, Any]:
 
 async def test_a_client_that_hangs_up_cancels_the_model_call_and_is_logged() -> None:
     # The model sends one delta, then stalls, as a slow upstream would.
-    llm = FakeLLM("Leek gratin is lovely tonight.", hang_after=1)
+    llm = FakeLLM(ROUTED, "Leek gratin is lovely tonight.", hang_after=1)
     app = app_with(store=STORE, llm=llm)
     receive, sent, hang_up = asgi_call(json.dumps(CHAT).encode())
 
@@ -220,10 +221,10 @@ async def test_a_client_that_hangs_up_cancels_the_model_call_and_is_logged() -> 
 
     body = b"".join(m.get("body", b"") for m in sent).decode()
     events = [f["event"] for f in frames(body)]
-    assert events == ["node", "chunk"]
+    assert events == ["node", "node", "chunk"]
     # The upstream call was cancelled, not left running, and never retried.
     assert llm.cancelled
-    assert len(llm.calls) == 1 and llm.streamed == ["Leek "]
+    assert [role for role, _ in llm.calls] == ["router", "respond"] and llm.streamed == ["Leek "]
     [line] = [e for e in logs if e["event"] == "chat stream cancelled: client disconnected"]
     assert (line["chunks_sent"], line["thread_id"]) == (1, "session-9")
     assert not any(e["event"] == "chat response" for e in logs)

@@ -22,6 +22,7 @@ from fakes import (
 )
 from petra_agent.app import create_app
 from petra_agent.clients import Clients
+from petra_agent.ports import ModelProvider
 from petra_agent.settings import Settings
 
 KEY = "internal-key"
@@ -86,7 +87,7 @@ def app_with(
     database: FakeDatabase | None = None,
     embedder: FakeEmbedder | None = None,
     store: FakeRecipeStore | None = None,
-    llm: FakeLLM | None = None,
+    llm: ModelProvider | None = None,
     foods: FakeFoodDatabase | None = None,
     vision: FakeVisionModel | None = None,
     **overrides: Any,

@@ -15,7 +15,8 @@ with the answer:
   names one of the caller's diets (KI-28).
 """
 
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from petra_agent.food_terms import (
@@ -31,6 +32,7 @@ from petra_agent.ports import (
     Embedder,
     FusedCandidate,
     HybridQuery,
+    RecipeDocument,
     Retriever,
 )
 
@@ -51,6 +53,8 @@ class RetrievalRequest:
     diets: tuple[str, ...] = ()
     limit: int = 6
     owner_id: str | None = None
+    # More spellings to exclude, for this search only. Never relaxed.
+    exclude: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,17 +84,20 @@ class RecipeRetrieval:
         vector = await self._embed(request.query)
         pantry = pantry_term_sets(request.pantry)
 
-        blocked = blocked_spellings(request.allergies, request.diets)
+        blocked = blocked_spellings(request.allergies, request.diets) | request.exclude
         fused = await self._fused(request, pantry, blocked, vector)
         if not fused and request.diets:
-            fused = await self._fused(
-                request, pantry, allergen_spellings(request.allergies), vector
-            )
+            allergens = allergen_spellings(request.allergies) | request.exclude
+            fused = await self._fused(request, pantry, allergens, vector)
             if fused:
                 log.warning("dietary filter returned nothing; fell back to allergens only")
 
         shaped = [_shape(c, request) for c in fused[: request.limit]]
         return sorted(shaped, key=lambda r: r.score, reverse=True)
+
+    async def documents(self, ids: Sequence[str]) -> list[RecipeDocument]:
+        """The text of recipes a search has already returned, instructions included."""
+        return await self._retriever.documents(ids) if ids else []
 
     async def _embed(self, query: str | None) -> tuple[float, ...] | None:
         if not query or self._embedder is None:
@@ -125,14 +132,29 @@ class RecipeRetrieval:
         )
 
 
+def against_pantry(recipe: RetrievedRecipe, pantry: Sequence[str]) -> RetrievedRecipe:
+    """``recipe`` with what the cook has and lacks measured against ``pantry``.
+
+    For a search that ranked by something else, such as the foods they named.
+    """
+    matched, missing, coverage = _coverage(recipe.ingredients, pantry)
+    return replace(recipe, matched=matched, missing=missing, coverage=coverage)
+
+
+def _coverage(
+    ingredients: Sequence[str], pantry: Sequence[str]
+) -> tuple[tuple[str, ...], tuple[str, ...], float]:
+    def in_pantry(name: str) -> bool:
+        return any(covers(item, name) for item in pantry)
+
+    matched = tuple(n for n in ingredients if in_pantry(n))
+    missing = tuple(n for n in ingredients if not in_pantry(n) and not is_staple(n))
+    return matched, missing, 1 - len(missing) / len(ingredients) if pantry and ingredients else 0.0
+
+
 def _shape(candidate: FusedCandidate, request: RetrievalRequest) -> RetrievedRecipe:
     recipe = candidate.recipe
-
-    def in_pantry(name: str) -> bool:
-        return any(covers(item, name) for item in request.pantry)
-
-    matched = tuple(n for n in recipe.ingredients if in_pantry(n))
-    missing = tuple(n for n in recipe.ingredients if not in_pantry(n) and not is_staple(n))
+    matched, missing, coverage = _coverage(recipe.ingredients, request.pantry)
     # Dietary tags are a nudge, not a filter: absence proves nothing upstream.
     tagged = any(
         tag.lower() == diet.lower() for diet in request.diets for tag in recipe.dietary_tags
@@ -149,11 +171,7 @@ def _shape(candidate: FusedCandidate, request: RetrievalRequest) -> RetrievedRec
         ingredients=recipe.ingredients,
         matched=matched,
         missing=missing,
-        coverage=(
-            1 - len(missing) / len(recipe.ingredients)
-            if request.pantry and recipe.ingredients
-            else 0.0
-        ),
+        coverage=coverage,
         score=candidate.score * DIET_TAG_BOOST if tagged else candidate.score,
         reasons=(*reasons, "diet") if tagged else reasons,
     )

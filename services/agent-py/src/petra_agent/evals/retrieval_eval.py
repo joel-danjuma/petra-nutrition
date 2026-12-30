@@ -40,6 +40,7 @@ from petra_agent.ports import (
     FusedCandidate,
     HybridQuery,
     HydratedRecipe,
+    RecipeDocument,
     Reranker,
     Retriever,
     Signal,
@@ -136,6 +137,9 @@ class SignalsOnly(Retriever):
             )
         )
 
+    async def documents(self, ids: Sequence[str]) -> list[RecipeDocument]:
+        return await self._inner.documents(ids)
+
 
 def rerank_text(recipe: HydratedRecipe) -> str:
     """What the cross-encoder reads for a recipe: its name, cuisine and ingredients."""
@@ -167,6 +171,9 @@ class Reranked(Retriever):
             replace(head[i], score=1 / (RRF_K + rank)) for rank, i in enumerate(order, start=1)
         ]
         return [*reranked, *tail][: query.limit]
+
+    async def documents(self, ids: Sequence[str]) -> list[RecipeDocument]:
+        return await self._inner.documents(ids)
 
 
 class KeyedEmbedder(Embedder):

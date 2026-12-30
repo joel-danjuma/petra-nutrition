@@ -63,9 +63,30 @@ blocked neighbours do not cost it results.
 ## Chat
 
 `POST /v1/chat` runs one turn as a LangGraph graph of plain functions over the
-ports (`chat/`): `retrieve -> build_context -> generate -> post_check`.
+ports (`chat/`):
+
+```
+understand -> retrieve -> build_context -> generate -> post_check
+                      \-> compose -/     (when no library recipe answers the request)
+```
+
 docs/adr/ADR-003-chat-graph-langgraph.md says why LangGraph, and what stays
 framework-free.
+
+- **Understand** (`chat/request.py`): the router-role model turns the message
+  into a `RecipeRequest`. If it fails, plain word matching reads it instead.
+- **Search first** (`chat/matching.py`): up to three library recipes are shown
+  as cards, chosen in code. A recipe fits only if it uses every food named, is
+  the kind of dish asked for, meets the time limit and breaks no restriction.
+- **Compose** (`chat/compose.py`): otherwise the request is split into parts
+  ("chicken", "pasta", "stir-fry"), the best library recipe is found for each,
+  and one new dish is written from them. Code checks it (blocked foods
+  anywhere, unlisted or unused ingredients, servings, time) and gives the model
+  one chance to fix it. A recipe that still fails is never shown; the closest
+  library recipes are, and the reply says so.
+- **Post-check** (`chat/guard.py`): the words around the cards may rule a
+  blocked food out but not offer it. A streamed reply goes out a sentence at a
+  time when the cook has restrictions, so an unsafe one is never sent.
 
 - **Tools** (`chat/tools.py`): `search_recipes` (the retrieval above, with the
   cook's allergies and diets) and `get_pantry` (from the request context). The

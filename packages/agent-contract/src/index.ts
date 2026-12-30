@@ -239,6 +239,11 @@ export const chatResponseSchema = z.object({
   suggestions: z.array(z.string()).optional(),
   /** Set when the reply recommends a real recipe; drives the chat card. */
   recipeId: z.string().optional(),
+  /**
+   * Every library recipe the reply offers, best first, three at most. The
+   * first is `recipeId`, which stays for clients that draw one card.
+   */
+  recipeIds: z.array(z.string()).max(3).optional(),
   confidence: z.number().optional(),
   /** Observability, not product surface — logged by the gateway. */
   model: z.string().optional(),

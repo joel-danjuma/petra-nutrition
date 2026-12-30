@@ -87,6 +87,7 @@ export type StoredReplyMetadata = Pick<
   | 'confidence'
   | 'structuredData'
   | 'recipeId'
+  | 'recipeIds'
   | 'generatedRecipe'
   | 'nutrition'
   | 'assumptions'
@@ -172,6 +173,7 @@ export function storedMetadata(reply: ChatResponse): StoredReplyMetadata {
     confidence: reply.confidence,
     structuredData: reply.structuredData,
     recipeId: reply.recipeId,
+    recipeIds: reply.recipeIds,
     generatedRecipe: reply.generatedRecipe,
     nutrition: reply.nutrition,
     assumptions: reply.assumptions,

@@ -105,7 +105,7 @@ def sent(route: respx.Route, call: int = -1) -> dict[str, Any]:
     [
         # docs/agent-spec.md §7, row by row.
         ("router", "openai/gpt-oss-20b", 0, 400, "low", True),
-        ("compose", "openai/gpt-oss-120b", 0.4, 3000, "medium", True),
+        ("compose", "openai/gpt-oss-120b", 0.4, 5000, "medium", True),
         ("nutrition", "openai/gpt-oss-20b", 0, 600, "low", True),
         ("respond", "openai/gpt-oss-20b", 0.7, 3000, "low", False),
         ("enrich", "openai/gpt-oss-20b", 0.3, 2000, "low", True),

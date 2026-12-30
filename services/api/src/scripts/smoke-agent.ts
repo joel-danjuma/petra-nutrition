@@ -89,9 +89,12 @@ async function recipeIngredients(ids: string[]): Promise<Map<string, string[]>> 
 /** Everything a reply puts in front of the user as something to cook. */
 async function recommendedIngredients(reply: ChatResponse): Promise<string[]> {
   const composed = reply.generatedRecipe?.ingredients.map(i => i.name) ?? [];
-  if (!reply.recipeId) return composed;
-  const library = await recipeIngredients([reply.recipeId]);
-  return [...composed, ...(library.get(reply.recipeId) ?? [])];
+  const ids =
+    reply.recipeIds ?? (reply.recipeId ? [reply.recipeId] : []);
+  if (!ids.length) return composed;
+  // Every card, not only the first: any of them can be cooked.
+  const library = await recipeIngredients(ids);
+  return [...composed, ...ids.flatMap(id => library.get(id) ?? [])];
 }
 
 async function streamChat(request: ChatRequest): Promise<{ reply: ChatResponse; frames: string[] }> {

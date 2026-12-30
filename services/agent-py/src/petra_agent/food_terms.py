@@ -17,12 +17,19 @@ two agents block exactly the same recipes:
 - A multi-word term never matches a single word (KI-10), and accented letters
   are dropped by ``ingredient_words`` (KI-5).
 
+Two differences from the reference, both because it let gluten through: the
+gluten list also names pasta shapes, breads, grains and sauces such as soy
+sauce, and ``Restrictions`` accepts "gluten-free pasta" for a cook who avoids
+gluten, where the word "pasta" alone would refuse it.
+
 This filter is not a safety guarantee. Ingredient names are free text, and
 cross-contamination is not modelled at all.
 """
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from functools import lru_cache
 from itertools import product
 
 # ---------------------------------------------------------------- plurals
@@ -351,6 +358,25 @@ def term_spellings(terms: Iterable[str]) -> tuple[str, ...]:
 
 # ---------------------------------------------------------------- allergens and diets
 
+PASTA_SHAPES: tuple[str, ...] = (
+    "spaghetti", "macaroni", "linguine", "tagliatelle", "fettuccine", "penne", "fusilli",
+    "rigatoni", "farfalle", "orzo", "lasagne", "lasagna", "pappardelle", "conchiglie",
+    "orecchiette", "cannelloni", "ravioli", "tortellini", "bucatini", "ditalini", "gnocchi",
+)  # fmt: skip
+
+NOODLES: tuple[str, ...] = ("udon", "ramen", "soba")
+
+BREADS: tuple[str, ...] = (
+    "breadcrumb", "panko", "baguette", "ciabatta", "focaccia", "brioche", "sourdough",
+    "crouton", "bagel", "bun", "naan", "chapati", "pitta", "pita", "croissant",
+)  # fmt: skip
+
+# Gluten itself: there is no gluten-free version of these.
+GLUTEN_GRAINS: tuple[str, ...] = (
+    "wheat", "barley", "rye", "couscous", "semolina", "bulgur", "seitan", "spelt",
+    "durum", "farro", "freekeh", "malt",
+)  # fmt: skip
+
 ALLERGEN_TERMS: dict[str, tuple[str, ...]] = {
     "shellfish": (
         "shellfish", "seafood", "prawn", "shrimp", "crab", "lobster", "crayfish",
@@ -373,12 +399,13 @@ ALLERGEN_TERMS: dict[str, tuple[str, ...]] = {
         "buttermilk", "paneer", "feta", "halloumi",
     ),
     "gluten": (
-        "flour", "bread", "breadcrumb", "pasta", "wheat", "barley", "rye", "couscous",
-        "noodle", "spaghetti", "macaroni", "pastry", "filo", "panko", "semolina",
-        "bulgur", "seitan", "cracker", "biscuit",
+        "flour", "bread", "pasta", "noodle", "pastry", "filo", "cracker", "biscuit",
+        "tempura", "wonton", "gyoza", "dumpling", "beer", "lager", "stout",
+        "soy sauce", "soya sauce", "teriyaki", "hoisin",
+        *PASTA_SHAPES, *NOODLES, *BREADS, *GLUTEN_GRAINS,
     ),
     "egg": ("egg", "mayonnaise", "meringue", "aioli"),
-    "soy": ("soy", "soya", "tofu", "edamame", "miso", "tempeh"),
+    "soy": ("soy", "soya", "tofu", "edamame", "miso", "tempeh", "tamari", "teriyaki", "hoisin"),
     "sesame": ("sesame", "tahini", "halva"),
     "pork": (
         "pork", "bacon", "ham", "chorizo", "pancetta", "prosciutto", "lardon",
@@ -472,14 +499,198 @@ def pantry_term_sets(pantry: Iterable[str]) -> tuple[tuple[str, ...], ...]:
     return _unique(out)
 
 
-def first_mention(text: str, spellings: Iterable[str]) -> str | None:
-    """The first of ``spellings`` that ``text`` names as a whole word, case-insensitively.
+@lru_cache(maxsize=256)
+def _any_of(spellings: frozenset[str]) -> re.Pattern[str]:
+    words = sorted((s for s in spellings if s), key=len, reverse=True)
+    return re.compile(r"\b(" + "|".join(re.escape(w) for w in words) + r")\b", re.IGNORECASE)
+
+
+def mentions(text: str, spellings: Iterable[str]) -> list[re.Match[str]]:
+    """Everywhere ``text`` names one of ``spellings`` as a whole word, case-insensitively.
 
     The in-memory twin of the retrieval SQL's ``~*`` word-boundary match.
     """
-    words = sorted({s for s in spellings if s}, key=len, reverse=True)
-    if not words:
-        return None
-    pattern = r"\b(" + "|".join(re.escape(w) for w in words) + r")\b"
-    found = re.search(pattern, text, re.IGNORECASE)
-    return None if found is None else found.group(1).lower()
+    wanted = frozenset(s for s in spellings if s)
+    return list(_any_of(wanted).finditer(text)) if wanted else []
+
+
+def first_mention(text: str, spellings: Iterable[str]) -> str | None:
+    """The first of ``spellings`` that ``text`` names, as ``mentions`` finds them."""
+    found = mentions(text, spellings)
+    return found[0].group(1).lower() if found else None
+
+
+# ---------------------------------------------------------------- families
+
+# A general word, and the ingredients it is a word for: someone who asks for
+# pasta is answered by linguine, and "drain the pasta" is about the penne.
+FAMILIES: Mapping[str, tuple[str, ...]] = {
+    "pasta": PASTA_SHAPES,
+    "noodle": NOODLES,
+    "bread": BREADS,
+    "fish": tuple(t for t in ALLERGEN_TERMS["fish"] if t not in {"fish", "worcestershire"}),
+    "shellfish": tuple(
+        t for t in ALLERGEN_TERMS["shellfish"] if t not in {"shellfish", "seafood"}
+    ),
+    "seafood": tuple(
+        t
+        for t in (*ALLERGEN_TERMS["fish"], *ALLERGEN_TERMS["shellfish"])
+        if t not in {"seafood", "worcestershire"}
+    ),
+    "cheese": ("parmesan", "mozzarella", "cheddar", "mascarpone", "ricotta", "paneer", "feta",
+               "halloumi"),
+    "nut": ("almond", "walnut", "pecan", "cashew", "pistachio", "hazelnut", "macadamia"),
+}  # fmt: skip
+
+
+# Foods a recipe can be caught using without listing. A closed list, so an
+# unknown word is let through rather than guessed at, and without words that
+# are also verbs, cuts or colours ("mince the garlic", "fish out the bay leaf").
+FOODS: frozenset[str] = frozenset(
+    t
+    for t in (
+        *(t for listed in ALLERGEN_TERMS.values() for t in listed),
+        *MEAT_TERMS,
+        *POULTRY_TERMS,
+        "garlic", "ginger", "chilli", "lemon", "lime", "orange", "honey", "vinegar", "wine",
+        "stock", "broth", "basil", "coriander", "parsley", "thyme", "rosemary", "oregano",
+        "cumin", "saffron", "olive", "caper", "leek", "celery", "cabbage", "kale", "spinach",
+        "broccoli", "pea", "bean", "lentil", "chickpea", "sweetcorn", "cucumber", "avocado",
+        "apple", "banana", "raisin", "coconut", "yeast", "mustard", "ketchup", "sriracha",
+        "rice", "quinoa", "potato", "onion", "tomato", "carrot", "mushroom", "courgette",
+        "aubergine", "cauliflower",
+    )
+    if t
+    not in {
+        "fish", "shellfish", "seafood", "crustacean", "mollusc", "nut", "mince", "steak",
+        "burger", "goat", "kidney", "liver", "bass", "cracker", "malt", "stout", "gluten",
+    }
+)  # fmt: skip
+
+
+def family_words(words: Iterable[str]) -> frozenset[str]:
+    """``words``, and the general word for each: "penne" is also "pasta"."""
+    have = frozenset(words)
+    return have | {general for general, members in FAMILIES.items() if have & set(members)}
+
+
+# ---------------------------------------------------------------- one cook's restrictions
+
+_NEVER_GLUTEN_FREE = frozenset(term_spellings(GLUTEN_GRAINS))
+_GLUTEN = frozenset(term_spellings(ALLERGEN_TERMS["gluten"]))
+_GLUTEN_FREE_POSSIBLE = _GLUTEN - _NEVER_GLUTEN_FREE
+
+# What may stand between "gluten-free" and the food it describes. A closed
+# list: with any word allowed, "gluten-free stock pasta" would vouch for pasta.
+_BETWEEN = "dried|fresh|plain|self-raising|white|brown|rice|corn|egg|light|dark"
+_GLUTEN_FREE = re.compile(
+    r"\bgluten[- ]free\s+(?:(?:"
+    + _BETWEEN
+    + r")\s+){0,2}("
+    + "|".join(re.escape(s) for s in sorted(_GLUTEN_FREE_POSSIBLE, key=len, reverse=True))
+    # "Gluten-free penne pasta" is one food named twice over.
+    + r")(?:\s+(?:pasta|noodles?|bread|flour))?\b",
+    re.IGNORECASE,
+)
+_NOT = re.compile(r"\b(?:not|non|isn't|aren't|never)[\s-]+$", re.IGNORECASE)
+
+# Words people put around an allergy ("severe nut allergy"). Retrieval blocks
+# them harmlessly, since no recipe says them; a sentence about the allergy does.
+_NOT_FOOD = frozenset(
+    {"disease", "allergy", "allergic", "intolerance", "intolerant", "sensitivity", "sensitive",
+     "diet", "severe", "mild", "celiac", "coeliac"}
+)  # fmt: skip
+_NOT_FOOD_SPELLINGS = frozenset(term_spellings(_NOT_FOOD))
+_ABOUT_GLUTEN = _NOT_FOOD | {"gluten", "glutenfree"}
+
+# "Nut-free" rules nuts out. "Eggs, free-range" does not rule out eggs.
+_RULED_OUT = re.compile(r"[- ]free\b(?![- ]range)", re.IGNORECASE)
+
+
+def _only_gluten(raw: str) -> bool:
+    """A restriction about gluten and nothing else. "Wheat" is not: gluten-free can be wheat."""
+    words = set(normalise(raw))
+    return bool(words & {"gluten", "glutenfree", "celiac", "coeliac"}) and words <= _ABOUT_GLUTEN
+
+
+@dataclass(frozen=True, slots=True)
+class Restrictions:
+    """Everything one cook must not be given, and the one exception to matching by word.
+
+    "Gluten-free pasta" is safe for a cook who avoids gluten and names a word
+    that is not. It is accepted only when every restriction the word falls
+    under is about gluten itself; a wheat, soy or egg allergy still refuses
+    "gluten-free soy sauce" or "gluten-free egg noodles" for what else is in
+    them, and a grain that is gluten has no gluten-free version.
+    """
+
+    blocked: frozenset[str]
+    # Blocked for a reason other than gluten: never excused by "gluten-free".
+    absolute: frozenset[str]
+
+    @classmethod
+    def of(
+        cls, allergies: Iterable[str], diets: Iterable[str], avoid: Iterable[str] = ()
+    ) -> "Restrictions":
+        """``avoid`` is what the cook ruled out for this one dish: "no mushrooms"."""
+        allergies, diets, avoid = tuple(allergies), tuple(diets), tuple(avoid)
+        unwanted = frozenset(term_spellings(t for a in avoid for t in _avoided(a)))
+        absolute = blocked_spellings(
+            [a for a in allergies if not _only_gluten(a)],
+            [d for d in diets if not _only_gluten(d)],
+        )
+        return cls(
+            blocked=(blocked_spellings(allergies, diets) - _NOT_FOOD_SPELLINGS) | unwanted,
+            absolute=(absolute - _NOT_FOOD_SPELLINGS) | unwanted,
+        )
+
+    def _vouched(self, text: str) -> list[re.Match[str]]:
+        """Each "gluten-free <food>" in ``text`` that this cook can have."""
+        return [
+            m
+            for m in _GLUTEN_FREE.finditer(text)
+            if _NOT.search(text[: m.start()]) is None and first_mention(m[0], self.absolute) is None
+        ]
+
+    def found(self, text: str, licensed: frozenset[str] = frozenset()) -> list[re.Match[str]]:
+        """Every blocked word in ``text``, except where the text itself rules it out."""
+        safe = [m.span() for m in self._vouched(text)]
+        return [
+            hit
+            for hit in mentions(text, self.blocked - (licensed - self.absolute))
+            if _RULED_OUT.match(text, hit.end()) is None
+            and not any(start <= hit.start() and hit.end() <= end for start, end in safe)
+        ]
+
+    def mention(self, text: str, licensed: frozenset[str] = frozenset()) -> str | None:
+        """The first blocked word in ``text``, or None when it is safe."""
+        hits = self.found(text, licensed)
+        return hits[0].group(1).lower() if hits else None
+
+    def licence(self, ingredients: Iterable[str]) -> frozenset[str]:
+        """Words a recipe's prose may use alone, because its ingredient list vouches for them.
+
+        With "gluten-free penne" listed, a step may say "drain the pasta".
+        """
+        words = {singular(m[1].lower()) for name in ingredients for m in self._vouched(name)}
+        return frozenset(term_spellings(family_words(words))) - self.absolute
+
+    def gluten_free(self, name: str) -> str | None:
+        """``name`` with its gluten foods made gluten-free, if that makes it safe for this cook."""
+        swapped = mentions(name, _GLUTEN_FREE_POSSIBLE)
+        if not swapped or self.mention(name) is None:
+            return None
+        out, at = "", 0
+        for hit in swapped:
+            out += name[at : hit.start()] + "gluten-free " + hit[0]
+            at = hit.end()
+        out += name[at:]
+        return out if self.mention(out) is None else None
+
+
+def _avoided(raw: str) -> tuple[str, ...]:
+    """ "No dairy" means the whole category; "no noodles" means noodles."""
+    if singular(raw.strip().lower()) in ALLERGEN_TERMS:
+        # As wide as a profile allergy: "no nuts" covers peanuts too.
+        return expand_allergen(raw)
+    return (raw,)

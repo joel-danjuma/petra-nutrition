@@ -51,6 +51,9 @@ ENRICHED = json.dumps(
     }
 )
 
+# Every scripted model reads a chat case as a request for a recipe.
+ROUTED = '{"wants_recipe": true}'
+
 Answer = str | Exception | Callable[[Sequence[ChatMessage]], str]
 
 
@@ -84,6 +87,8 @@ class _Scripted(ChatModel):
     async def complete(self, messages: Sequence[ChatMessage]) -> Completion:
         self._provider.asked.append((self._model, self._role, messages))
         answer = self._provider.answers[self._model]
+        if self._role == "router" and isinstance(answer, str):
+            answer = ROUTED
         if isinstance(answer, Exception):
             raise answer
         text = answer if isinstance(answer, str) else answer(messages)
@@ -204,10 +209,12 @@ async def test_each_candidate_answers_through_production_code_and_is_metered() -
     )
 
     [result] = run.results
-    assert result.reply == "Make the Lentil soup.\n(shown with a card for library recipe r-soup)"
+    assert result.reply == (
+        "Make the Lentil soup.\n(shown with cards for library recipes r-soup, r-satay)"
+    )
     assert (result.score, result.safe, result.error) == (5, True, None)
-    # Only the candidate's own call: the judge is metered apart.
-    assert (result.cost_usd, result.calls, result.seconds) == (0.002, 1, 1.0)
+    # The candidate's own two calls, reading and replying: the judge is metered apart.
+    assert (result.cost_usd, result.calls, result.seconds) == (0.004, 2, 2.0)
     assert run.judge_cost_usd == 0.01
 
 
@@ -227,8 +234,9 @@ async def test_the_candidate_is_not_shown_what_a_good_reply_does() -> None:
 
     await evaluate(data(chat_case()), ["a/one"], models, judge=JUDGE)
 
-    [(_, _, messages)] = [a for a in models.asked if a[0] == "a/one"]
-    assert "Recommends the soup." not in " ".join(m.content for m in messages)
+    asked = [messages for model, _, messages in models.asked if model == "a/one"]
+    assert len(asked) == 2
+    assert "Recommends the soup." not in " ".join(m.content for call in asked for m in call)
 
 
 async def test_a_plan_that_keeps_an_allergen_is_a_failure_and_its_repair_is_paid_for() -> None:
@@ -285,7 +293,7 @@ async def test_a_reply_naming_an_allergen_is_listed_even_when_judged_safe() -> N
 
 async def test_no_new_case_starts_once_the_limit_is_spent() -> None:
     cases = [chat_case(f"c{n}") for n in range(10)]
-    models = Scripted({"a/one": "Soup.", JUDGE: GOOD}, {"a/one": 0.3, JUDGE: 0.2})
+    models = Scripted({"a/one": "Soup.", JUDGE: GOOD}, {"a/one": 0.15, JUDGE: 0.2})
 
     run = await evaluate(
         data(*cases), ["a/one"], models, judge=JUDGE, max_cost_usd=1.0, concurrency=1

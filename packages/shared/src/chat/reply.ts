@@ -32,8 +32,10 @@ export interface ChatReply {
   type: ChatResponseType;
   confidence?: number;
   structuredData?: unknown;
-  /** A library recipe the reply recommended. */
+  /** A library recipe the reply recommended: the first of `recipeIds`. */
   recipeId?: string;
+  /** Every library recipe the reply offers, best first: one card each. */
+  recipeIds: string[];
   /**
    * The library recipe, hydrated — only from the whole-reply endpoint. A
    * streamed or reloaded reply has the `recipeId` alone, and the screen
@@ -78,6 +80,15 @@ export function messageRole(message: StoredChatMessage): 'user' | 'assistant' {
   return message.role.toLowerCase() === 'user' ? 'user' : 'assistant';
 }
 
+/**
+ * The library recipes a reply offers. Replies stored before `recipeIds`
+ * existed have `recipeId` alone, and still get their card.
+ */
+const offered = (ids: string[], id: string | undefined): string[] => {
+  const all = ids.length ? ids : id ? [id] : [];
+  return [...new Set(all)].slice(0, 3);
+};
+
 /** The reply in a stream's `done` frame, already validated by the decoder. */
 export function replyFromResponse(response: ChatResponse): ChatReply {
   return {
@@ -86,6 +97,7 @@ export function replyFromResponse(response: ChatResponse): ChatReply {
     confidence: response.confidence,
     structuredData: response.structuredData,
     recipeId: response.recipeId,
+    recipeIds: offered(response.recipeIds ?? [], response.recipeId),
     generatedRecipe: response.generatedRecipe,
     nutrition: response.nutrition,
     assumptions: response.assumptions,
@@ -110,7 +122,7 @@ const parsed = <S extends ZodTypeAny>(
 };
 
 /**
- * A stored assistant message as a reply: the nine metadata fields the API
+ * A stored assistant message as a reply: the ten metadata fields the API
  * writes (`storedMetadata` in services/api/src/services/chat-turn.ts).
  *
  * Read field by field, each against the contract's schema, rather than
@@ -124,6 +136,8 @@ export function replyFromStoredMessage(message: StoredChatMessage): ChatReply {
       ? (message.metadata as Record<string, unknown>)
       : {};
 
+  const recipeId = typeof meta.recipeId === 'string' ? meta.recipeId : undefined;
+
   return {
     messageId: message.id,
     content: messageText(message.content),
@@ -131,7 +145,8 @@ export function replyFromStoredMessage(message: StoredChatMessage): ChatReply {
     confidence:
       typeof meta.confidence === 'number' ? meta.confidence : undefined,
     structuredData: meta.structuredData ?? undefined,
-    recipeId: typeof meta.recipeId === 'string' ? meta.recipeId : undefined,
+    recipeId,
+    recipeIds: offered(strings(meta.recipeIds), recipeId),
     generatedRecipe: parsed(generatedRecipeSchema, meta.generatedRecipe),
     nutrition: parsed(nutritionBreakdownSchema, meta.nutrition),
     assumptions: strings(meta.assumptions),

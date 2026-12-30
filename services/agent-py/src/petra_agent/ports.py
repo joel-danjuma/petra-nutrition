@@ -351,20 +351,9 @@ class FusedCandidate:
         return tuple(signal for signal, rank in ranks if rank is not None)
 
 
-class Retriever(Protocol):
-    async def retrieve(self, query: HybridQuery) -> list[FusedCandidate]:
-        """Up to ``query.limit`` recipes, best fused score first, ties by id, hydrated.
-
-        ``query.where`` is applied inside every signal, before it ranks, so a
-        blocked or invisible recipe never takes a rank another recipe needed.
-        One statement: if it fails, the whole search raises.
-        """
-        ...
-
-
 @dataclass(frozen=True, slots=True)
 class RecipeDocument:
-    """What a recipe's embedding is built from.
+    """A recipe as text: what its embedding is built from, and what compose reads.
 
     Everything the recipe has; ``indexing.EmbeddingTextSpec`` decides how much
     of it, the instructions especially, reaches the embedded text.
@@ -379,6 +368,24 @@ class RecipeDocument:
     ingredient_names: tuple[str, ...]
     # Every step, in order.
     instructions: tuple[str, ...]
+
+
+class Retriever(Protocol):
+    async def retrieve(self, query: HybridQuery) -> list[FusedCandidate]:
+        """Up to ``query.limit`` recipes, best fused score first, ties by id, hydrated.
+
+        ``query.where`` is applied inside every signal, before it ranks, so a
+        blocked or invisible recipe never takes a rank another recipe needed.
+        One statement: if it fails, the whole search raises.
+        """
+        ...
+
+    async def documents(self, ids: Sequence[str]) -> list[RecipeDocument]:
+        """The text of these recipes, in the order asked; an unknown id is left out.
+
+        Applies no filter: ask only for ids a filtered ``retrieve`` returned.
+        """
+        ...
 
 
 # The width of ``agent.recipe_embedding.embedding``. An embedder of any other
