@@ -3,8 +3,10 @@
 Context bound with ``structlog.contextvars`` (the request id) lands on every
 line written while it is bound, including lines from libraries.
 
-Nothing here redacts. The rule is upstream of it: never pass a request body,
-prompt, allergy or profile field to a logger in the first place.
+Tracebacks carry no local variables: a frame's locals are the request itself,
+allergies and pantry included. Beyond that nothing here redacts. The rule is
+upstream of it: never pass a request body, prompt, allergy or profile field to
+a logger in the first place.
 """
 
 import logging
@@ -42,7 +44,9 @@ def configure_logging(level: str) -> None:
             foreign_pre_chain=_SHARED,
             processors=[
                 structlog.stdlib.ProcessorFormatter.remove_processors_meta,
-                structlog.processors.dict_tracebacks,
+                structlog.processors.ExceptionRenderer(
+                    structlog.tracebacks.ExceptionDictTransformer(show_locals=False)
+                ),
                 structlog.processors.JSONRenderer(),
             ],
         )

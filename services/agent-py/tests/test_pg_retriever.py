@@ -21,6 +21,7 @@ from hypothesis import strategies as st
 
 from fakes import FakeRecipeStore, StoredEmbedding, StoredRecipe, ingredients
 from petra_agent.adapters.pg_retriever import PgRetriever
+from petra_agent.food_terms import blocked_spellings, pantry_term_sets
 from petra_agent.ports import CandidateFilter, FusedCandidate, HybridQuery, HydratedRecipe
 from pg import (
     OWNER,
@@ -212,6 +213,55 @@ async def test_pantry_covers_an_ingredient_only_when_every_term_of_an_item_match
     hits = await db.search.retrieve(query(pantry=(("olive", "oil"),)))
 
     assert ids(hits) == ["olive"]
+
+
+# As many items as the pantry that took production past its statement timeout.
+FULL_PANTRY = (
+    "Basmati Rice", "Black Pepper", "Broccoli", "Bulgur Wheat", "Carrots", "Chicken Thighs",
+    "Chickpeas", "Chopped Tomatoes", "Cilantro", "Cumin", "Double Cream", "Eggs", "Feta Cheese",
+    "Garlic Cloves", "Greek Yogurt", "Ground Coriander", "Lemons", "Olive Oil", "Oregano",
+    "Paprika", "Plain Flour", "Red Onions", "Salmon Fillets", "Salted Butter", "Sea Salt",
+    "Spinach", "Tahini Paste", "Whole Milk",
+)  # fmt: skip
+
+
+async def test_a_full_pantry_over_a_real_sized_library_stays_well_inside_the_timeout(
+    db: Database,
+) -> None:
+    # 799 recipes of ten lines each, most lines worded differently, as scraped ones are.
+    await db.admin.execute(
+        """
+        INSERT INTO recipes (id, title, servings, "prepTime", "cookTime", "totalTime",
+                             difficulty, "isPublic", "updatedAt")
+        SELECT 'r' || n, 'Dish ' || n, 2, 5, 10, 15, 'EASY', true, now()
+        FROM generate_series(1, 799) n
+        """
+    )
+    await db.admin.execute(
+        """
+        INSERT INTO recipe_ingredients (id, "recipeId", name, amount, unit, "order")
+        SELECT 'r' || n || '-' || k, 'r' || n,
+               lower(($1::text[])[1 + (n * 5 + k * 3) % cardinality($1::text[])])
+                 || ', prepared way ' || (n * k) % 97,
+               1, '', k
+        FROM generate_series(1, 799) n, generate_series(1, 10) k
+        """,
+        list(FULL_PANTRY),
+    )
+    await db.admin.execute("ANALYZE")
+    asked = query(
+        CandidateFilter(None, blocked_spellings(("Shellfish",), ("Gluten-free",))),
+        pantry=pantry_term_sets(FULL_PANTRY),
+        text="Mediterranean Middle Eastern British",
+        limit=20,
+    )
+
+    # Production allows ten seconds.
+    async with retriever_pool(db.url, "SET statement_timeout = 3000") as pool:
+        hits = await PgRetriever(pool).retrieve(asked)
+
+    assert len(hits) == 20
+    assert {h.pantry_rank for h in hits} == set(range(1, 21))
 
 
 async def test_lexical_matches_titles_and_ingredients_through_trigrams(db: Database) -> None:

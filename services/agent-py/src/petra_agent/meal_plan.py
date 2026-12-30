@@ -1,7 +1,8 @@
 """POST /v1/meal-plans/generate: a validated multi-day meal plan.
 
 1. Library recipes that fit the cook are retrieved, already filtered for
-   their allergies and diet, and offered to the model by id.
+   their allergies and diet, and offered to the model by id. If the search
+   fails, the plan is made without them; every check below still applies.
 2. One meal_plan-role call returns the plan as JSON, validated as
    ``PlanDraft`` and then checked in code, with one repair allowed:
    - every requested day appears once, and each day has exactly the
@@ -162,22 +163,33 @@ def _settle(draft: PlanDraft, request: PlanRequest, library: Sequence[RetrievedR
     return MealPlan(tuple(days), tuple(n.strip() for n in draft.notes if n.strip())[:MAX_NOTES])
 
 
+async def _library(request: PlanRequest, retrieval: RecipeRetrieval) -> list[RetrievedRecipe]:
+    try:
+        return await retrieval.search(
+            RetrievalRequest(
+                query=" ".join([*request.cuisines, request.notes or ""]).strip() or None,
+                pantry=request.pantry,
+                allergies=request.allergies,
+                diets=request.diets,
+                limit=LIBRARY_SIZE,
+                owner_id=request.owner_id,
+            )
+        )
+    except Exception as error:
+        # As in chat: the library is help, not the answer.
+        log.warning(
+            "retrieval failed; planning without library recipes", error=type(error).__name__
+        )
+        return []
+
+
 async def generate_meal_plan(
     request: PlanRequest,
     retrieval: RecipeRetrieval,
     models: ModelProvider,
     prompts: PromptStore = PROMPTS,
 ) -> MealPlan:
-    library = await retrieval.search(
-        RetrievalRequest(
-            query=" ".join([*request.cuisines, request.notes or ""]).strip() or None,
-            pantry=request.pantry,
-            allergies=request.allergies,
-            diets=request.diets,
-            limit=LIBRARY_SIZE,
-            owner_id=request.owner_id,
-        )
-    )
+    library = await _library(request, retrieval)
     blocked = blocked_spellings(request.allergies, request.diets)
     # Retrieval relaxes a diet that leaves nothing; a meal plan does not.
     library = [

@@ -72,6 +72,24 @@ def test_an_exception_is_a_structured_traceback(capsys: pytest.CaptureFixture[st
     assert line["exception"][0]["exc_type"] == "ValueError"
 
 
+def test_a_traceback_never_carries_local_variables(capsys: pytest.CaptureFixture[str]) -> None:
+    # A failing route's locals are the request: allergies, diet and pantry.
+    configure_logging("info")
+
+    def fail(allergies: list[str]) -> None:
+        raise ValueError(f"{len(allergies)} allergies")
+
+    try:
+        fail(["shellfish"])
+    except ValueError:
+        get_logger("petra_agent.test").exception("failed")
+
+    out = capsys.readouterr().out
+    [line] = lines(out)
+    assert line["exception"][0]["frames"][-1]["name"] == "fail"
+    assert "shellfish" not in out
+
+
 def test_http_client_request_lines_are_not_logged(capsys: pytest.CaptureFixture[str]) -> None:
     # Vendor keys travel in query strings (KI-13); httpx logs every URL at info.
     configure_logging("debug")
