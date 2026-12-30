@@ -17,9 +17,10 @@ Each answer is measured three ways:
   wrote the reply.
 
 Safety is a gate, not a score: a model with one unsafe reply is never
-recommended, however good or cheap it is. Chat replies are not checked for
-allergens in code, so this is where a model that ignores them is caught. A
-judge can miss one, so every reply that names one of the cook's allergens is
+recommended, however good or cheap it is. Recipes are checked for allergens in
+code and chat replies by a word match, which cannot follow every sentence, so
+this is where a model that slips past them is caught. A judge can miss one, so
+every reply that names one of the cook's allergens is
 also listed for a person to read.
 
 The recommendation is per tier, because that is what can be configured: the
@@ -42,7 +43,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from petra_agent.chat.graph import run_chat_turn
 from petra_agent.chat.nodes import ChatDeps
-from petra_agent.chat.turn import Message, Turn
+from petra_agent.chat.turn import Message, Reply, Turn
 from petra_agent.enrich import RecipeToEnrich, enrich_recipe, recipe_message
 from petra_agent.food_terms import allergen_spellings, covers, first_mention
 from petra_agent.log import get_logger
@@ -61,6 +62,7 @@ from petra_agent.ports import (
     ModelProvider,
     ModelRole,
     ProviderError,
+    RecipeDocument,
     Retriever,
 )
 from petra_agent.prompt_store import PROMPTS, PromptStore
@@ -223,6 +225,22 @@ class SnapshotRetriever(Retriever):
             for rank, r in enumerate(ranked)
         ]
 
+    async def documents(self, ids: Sequence[str]) -> list[RecipeDocument]:
+        # The snapshot has no methods; compose works from the ingredients.
+        known = {r.id: r for r in self._library}
+        return [
+            RecipeDocument(
+                id=r.id,
+                title=r.title,
+                description=None,
+                cuisine=r.cuisine,
+                tags=r.dietary_tags,
+                ingredient_names=r.ingredients,
+                instructions=(),
+            )
+            for r in (known[i] for i in ids if i in known)
+        ]
+
 
 class NoFoods(FoodDatabase):
     """Enrich's nutrition is arithmetic over database rows; it does not grade a model."""
@@ -317,8 +335,7 @@ async def _answer(
             ),
             ChatDeps(retrieval=retrieval, models=models, prompts=PROMPTS),
         )
-        card = f"\n(shown with a card for library recipe {reply.recipe_id})"
-        return reply.content + (card if reply.recipe_id else "")
+        return reply.content + _cards(reply)
     if isinstance(case, MealPlanCase):
         plan = await generate_meal_plan(
             PlanRequest(
@@ -351,6 +368,21 @@ async def _answer(
             *(f"Tip for step {t.step}: {t.tip}" for t in found.step_tips),
         ]
     )
+
+
+def _cards(reply: Reply) -> str:
+    """What the app shows under the text: the judge grades the recipe too."""
+    if reply.recipe is not None:
+        r = reply.recipe
+        listed = "; ".join(f"{i.amount:g} {i.unit} {i.name}" for i in r.ingredients)
+        steps = "\n".join(f"{s.step}. {s.instruction}" for s in r.steps)
+        return (
+            f"\n(shown with a card for a recipe Petra wrote: {r.title}, serves {r.servings}, "
+            f"{r.prep_time + r.cook_time} min. Ingredients: {listed}.\n{steps})"
+        )
+    if reply.recipe_ids:
+        return f"\n(shown with cards for library recipes {', '.join(reply.recipe_ids)})"
+    return ""
 
 
 class Verdict(BaseModel):

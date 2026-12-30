@@ -37,7 +37,7 @@ export const MessageContentSchema = z.object({
  * What the API stores beside an assistant message: the reply's own fields, so
  * a reloaded conversation renders exactly what the live one did.
  *
- * Mirrors `storedMetadata` in services/api/src/services/chat-turn.ts — nine
+ * Mirrors `storedMetadata` in services/api/src/services/chat-turn.ts — ten
  * fields. The schema this replaces listed model, tokens and processing time,
  * which no path has ever written. User messages carry no metadata, hence
  * `nullish` on the message.
@@ -48,6 +48,8 @@ export const StoredReplyMetadataSchema = z.object({
   structuredData: z.unknown().optional(),
   /** A library recipe the reply recommended. */
   recipeId: z.string().optional(),
+  /** Every library recipe it offered, best first; `recipeId` is the first. */
+  recipeIds: z.array(z.string()).optional(),
   /** A dish the assistant composed; no row exists behind it until saved. */
   generatedRecipe: generatedRecipeSchema.optional(),
   nutrition: nutritionBreakdownSchema.optional(),

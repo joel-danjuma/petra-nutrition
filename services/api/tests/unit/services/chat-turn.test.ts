@@ -32,6 +32,7 @@ const REPLY: ChatResponse = {
   confidence: 0.8,
   structuredData: { cuisine: 'Indian' },
   recipeId: 'recipe-1',
+  recipeIds: ['recipe-1', 'recipe-2'],
   suggestions: ['Make it spicier', 'Swap the rice'],
   generatedRecipe: {
     title: 'Red lentil dal',
@@ -60,6 +61,7 @@ const STORED_FIELDS = [
   'confidence',
   'structuredData',
   'recipeId',
+  'recipeIds',
   'generatedRecipe',
   'nutrition',
   'assumptions',

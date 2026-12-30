@@ -1,7 +1,7 @@
 """The chat's tools: plain functions over the ports, each with a description and a schema.
 
-Today the graph calls them itself (retrieve calls ``search_recipes``,
-build_context calls ``get_pantry``). The ``ToolSpec`` beside each is what a
+Today the graph calls them itself (retrieve and compose call
+``search_recipes``, build_context calls ``get_pantry``). The ``ToolSpec`` beside each is what a
 model would be offered if a later graph lets the model choose when to call
 them; the function underneath does not change.
 """
@@ -9,7 +9,9 @@ them; the function underneath does not change.
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from petra_agent.chat.request import RecipeRequest
 from petra_agent.chat.turn import Turn
+from petra_agent.food_terms import Restrictions
 from petra_agent.retrieval import RecipeRetrieval, RetrievalRequest, RetrievedRecipe
 
 type JsonSchema = Mapping[str, object]
@@ -31,18 +33,35 @@ def get_pantry(turn: Turn) -> tuple[str, ...]:
     return turn.pantry_names or turn.current_pantry_items
 
 
+def restrictions_for(turn: Turn, request: RecipeRequest) -> Restrictions:
+    """The profile's allergies and diets, and anything ruled out for this dish."""
+    return Restrictions.of(turn.allergies, (*turn.diets, *request.diets), request.avoid)
+
+
 async def search_recipes(
-    retrieval: RecipeRetrieval, turn: Turn, query: str | None, limit: int
+    retrieval: RecipeRetrieval,
+    turn: Turn,
+    query: str | None,
+    limit: int,
+    *,
+    pantry: tuple[str, ...] | None = None,
+    request: RecipeRequest | None = None,
 ) -> list[RetrievedRecipe]:
-    """Library recipes for ``query`` and the cook's pantry, safe for their allergies and diets."""
+    """Library recipes for ``query``, safe for the cook's allergies and diets.
+
+    Ranked by ``pantry``, which is the cook's own unless the caller is looking
+    for particular foods. ``request`` adds what they ruled out this time.
+    """
+    asked = request or RecipeRequest()
     return await retrieval.search(
         RetrievalRequest(
             query=query,
-            pantry=get_pantry(turn),
+            pantry=get_pantry(turn) if pantry is None else pantry,
             allergies=turn.allergies,
-            diets=turn.diets,
+            diets=(*turn.diets, *asked.diets),
             limit=limit,
             owner_id=turn.user_id,
+            exclude=Restrictions.of((), (), asked.avoid).blocked,
         )
     )
 

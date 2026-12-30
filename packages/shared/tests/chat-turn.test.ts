@@ -453,7 +453,7 @@ describe('startChatTurn', () => {
 });
 
 describe('replyFromStoredMessage', () => {
-  it('maps all nine stored metadata fields', () => {
+  it('maps every stored metadata field', () => {
     const reply = replyFromStoredMessage({
       id: 'm-1',
       role: 'ASSISTANT',
@@ -467,6 +467,7 @@ describe('replyFromStoredMessage', () => {
         confidence: 0.8,
         structuredData: { source: 'compose' },
         recipeId: 'r-9',
+        recipeIds: ['r-9', 'r-10'],
         generatedRecipe: recipe,
         nutrition,
         assumptions: ['Assumed two servings.'],
@@ -482,12 +483,31 @@ describe('replyFromStoredMessage', () => {
       confidence: 0.8,
       structuredData: { source: 'compose' },
       recipeId: 'r-9',
+      recipeIds: ['r-9', 'r-10'],
       generatedRecipe: recipe,
       nutrition,
       assumptions: ['Assumed two servings.'],
       compromises: ['No peanut-free stock cube found.'],
       suggestions: ['Make it spicier'],
     });
+  });
+
+  it('gives a reply stored before recipeIds existed its one card', () => {
+    const reply = replyFromStoredMessage({
+      role: 'ASSISTANT',
+      content: 'Try the soup.',
+      metadata: { type: 'recipe_suggestion', recipeId: 'r-1' },
+    });
+    expect(reply.recipeIds).toEqual(['r-1']);
+  });
+
+  it('offers at most three cards, each once', () => {
+    const reply = replyFromStoredMessage({
+      role: 'ASSISTANT',
+      content: 'Try these.',
+      metadata: { recipeId: 'a', recipeIds: ['a', 'a', 'b', 7, 'c', 'd'] },
+    });
+    expect(reply.recipeIds).toEqual(['a', 'b', 'c']);
   });
 
   it('drops a field that no longer matches the contract, not the message', () => {

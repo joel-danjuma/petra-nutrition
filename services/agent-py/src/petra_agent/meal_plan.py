@@ -9,8 +9,9 @@
      requested slots, once each;
    - a ``recipeId`` must be one the library offered;
    - no meal's title or ingredients name anything the cook's allergies or
-     diet exclude, matched as whole words in every spelling, exactly as
-     retrieval matches them.
+     diet exclude, matched as whole words in every spelling, as retrieval
+     matches them, except that "gluten-free pasta" is fine where gluten is
+     the only reason to avoid pasta.
    The prompt states the exclusions too, but safety does not rest on it: a
    plan that still breaks one after the repair is never returned.
 3. A library meal takes the library's title and ingredients, not the model's
@@ -22,7 +23,7 @@ from dataclasses import dataclass
 
 from pydantic import BaseModel, Field
 
-from petra_agent.food_terms import blocked_spellings, first_mention
+from petra_agent.food_terms import Restrictions
 from petra_agent.log import get_logger
 from petra_agent.ports import ChatMessage, ModelProvider
 from petra_agent.prompt_store import PROMPTS, PromptStore
@@ -88,7 +89,7 @@ def plan_problems(
     draft: PlanDraft,
     request: PlanRequest,
     library: Sequence[RetrievedRecipe],
-    blocked: frozenset[str],
+    restrictions: Restrictions,
 ) -> list[str]:
     """Everything wrong with an otherwise well-formed plan, as instructions to fix it."""
     problems: list[str] = []
@@ -110,7 +111,19 @@ def plan_problems(
             named = [meal.title, *meal.ingredients]
             if recipe is not None:
                 named += [recipe.title, *recipe.ingredients]
-            hit = first_mention(" ".join(named), blocked)
+            # "Gluten-free wraps" in the ingredients lets the title say "wraps".
+            licensed = restrictions.licence(named[1:])
+            hit = next(
+                (
+                    found
+                    for text, allowed in [
+                        (named[0], licensed),
+                        *((n, frozenset()) for n in named[1:]),
+                    ]
+                    if (found := restrictions.mention(text, allowed)) is not None
+                ),
+                None,
+            )
             if hit is not None:
                 problems.append(f"{where} contains '{hit}', which this cook must avoid")
     return problems
@@ -190,10 +203,12 @@ async def generate_meal_plan(
     prompts: PromptStore = PROMPTS,
 ) -> MealPlan:
     library = await _library(request, retrieval)
-    blocked = blocked_spellings(request.allergies, request.diets)
+    restrictions = Restrictions.of(request.allergies, request.diets)
     # Retrieval relaxes a diet that leaves nothing; a meal plan does not.
     library = [
-        r for r in library if first_mention(" ".join([r.title, *r.ingredients]), blocked) is None
+        r
+        for r in library
+        if all(restrictions.mention(text) is None for text in (r.title, *r.ingredients))
     ]
     prompt = prompts.pinned(MEAL_PLAN_PROMPT)
     system = prompt.render(
@@ -215,7 +230,7 @@ async def generate_meal_plan(
         ),
         PlanDraft,
         label="meal plan",
-        check=lambda draft: plan_problems(draft, request, library, blocked),
+        check=lambda draft: plan_problems(draft, request, library, restrictions),
     )
     plan = _settle(answer.value, request, library)
     log.info(

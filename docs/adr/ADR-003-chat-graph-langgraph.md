@@ -3,6 +3,9 @@
 - **Status:** Accepted
 - **Date:** 2026-12-02
 - **Scope:** the Python agent (`services/agent-py`)
+- **Update, 2026-12-30:** the turn now has the conditional route and the
+  compose step this decision anticipated. services/agent-py/README.md has the
+  current graph.
 
 ADR-001 and ADR-002 are not in this folder yet. ADR-002 is reserved for the
 retrieval evaluation, which needs labelled results first.

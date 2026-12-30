@@ -11,7 +11,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from petra_agent.chat.markdown import SafeStreamer, stream_safe_prefix, strip_markdown
-from petra_agent.chat.nodes import extract_recipe_ref
+from petra_agent.chat.nodes import clean_reply
 
 # ---------------------------------------------------------------- ported from TypeScript
 
@@ -102,7 +102,7 @@ def stream_all(deltas: list[str]) -> tuple[list[str], str]:
     """Each chunk a reader would see, and the final content ``done`` would carry."""
     streamer = SafeStreamer()
     shown = [s for d in deltas if (s := streamer.feed(d))]
-    content, _ = extract_recipe_ref(strip_markdown("".join(deltas)), ["abc123"])
+    content = clean_reply("".join(deltas))
     if rest := streamer.finish(content):
         shown.append(rest)
     return shown, content
@@ -138,7 +138,8 @@ def _visible_prefixes(raw: str) -> list[str]:
     return [strip_markdown(stream_safe_prefix(raw[:i])) for i in range(len(raw) + 1)]
 
 
-@settings(max_examples=500)
+# No deadline: a correctness property, and a cold or busy run can be slow.
+@settings(max_examples=500, deadline=None)
 @given(st.lists(st.sampled_from(PIECES), max_size=30))
 def test_no_prefix_ever_shows_a_marker_or_a_code_tick(pieces: list[str]) -> None:
     for visible in _visible_prefixes("".join(pieces)):
@@ -146,7 +147,7 @@ def test_no_prefix_ever_shows_a_marker_or_a_code_tick(pieces: list[str]) -> None
         assert "`" not in visible
 
 
-@settings(max_examples=500)
+@settings(max_examples=500, deadline=None)
 @given(st.lists(st.sampled_from([p for p in PIECES if p != "`"]), max_size=30))
 def test_no_prefix_ever_shows_unbalanced_emphasis(pieces: list[str]) -> None:
     # Without code spans: inside one, "**" is literal content and rightly shown.
@@ -173,7 +174,7 @@ def test_readers_see_only_sanitised_prefixes_and_end_with_the_reply(
             for k in range(len(received) + 1)
         )
 
-    content, _ = extract_recipe_ref(strip_markdown(raw), ["abc123"])
+    content = clean_reply(raw)
     before_finish = assembled
     assembled += streamer.finish(content)
     # When nothing shown was rewritten by the final parse, the reader ends with

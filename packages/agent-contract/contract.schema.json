@@ -203,6 +203,13 @@
         "recipeId": {
           "type": "string"
         },
+        "recipeIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 3
+        },
         "confidence": {
           "type": "number"
         },

@@ -364,11 +364,17 @@ export default function PetraChatScreen() {
             {line}
           </Text>
         ))}
-        {/* A real library recipe always wins: it has photography, ratings
-            and a row that already exists. A composed dish is the fallback
+        {/* Real library recipes always win: they have photography, ratings
+            and rows that already exist. A composed dish is the fallback
             for when nothing in the library fits. */}
-        {reply?.recipeId ? (
-          <LibraryRecipe recipeId={reply.recipeId} card={reply.recipe} />
+        {reply?.recipeIds.length ? (
+          reply.recipeIds.map(id => (
+            <LibraryRecipe
+              key={id}
+              recipeId={id}
+              card={reply.recipe?.id === id ? reply.recipe : null}
+            />
+          ))
         ) : reply?.generatedRecipe ? (
           <RecipeCard
             variant="compact"

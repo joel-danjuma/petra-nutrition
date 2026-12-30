@@ -1,6 +1,7 @@
 """Meal plans: structure, library ids and allergy safety are checked in code, with one repair."""
 
 import json
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
@@ -8,7 +9,7 @@ import pytest
 from fakes import FakeLLM, FakeRecipeStore, StoredRecipe, ingredients
 from harness import AUTHED, app_with, capture_logs, serve
 from petra_agent.meal_plan import PlanRequest, generate_meal_plan
-from petra_agent.ports import FusedCandidate, HybridQuery, Retriever
+from petra_agent.ports import FusedCandidate, HybridQuery, RecipeDocument, Retriever
 from petra_agent.retrieval import RecipeRetrieval
 from petra_agent.structured import StructuredOutputError
 
@@ -134,6 +135,9 @@ async def test_a_plan_still_unsafe_after_the_repair_is_never_returned() -> None:
 
 class TimedOut(Retriever):
     async def retrieve(self, query: HybridQuery) -> list[FusedCandidate]:
+        raise TimeoutError("canceling statement due to statement timeout")
+
+    async def documents(self, ids: Sequence[str]) -> list[RecipeDocument]:
         raise TimeoutError("canceling statement due to statement timeout")
 
 

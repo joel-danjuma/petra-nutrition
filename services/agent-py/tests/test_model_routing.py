@@ -9,10 +9,11 @@ from pydantic import ValidationError
 from petra_agent.model_routing import ROUTING, load_routing
 from petra_agent.ports import ModelRole
 
-# docs/agent-spec.md section 7, row for row: tier, temperature, tokens, reasoning, JSON.
+# docs/agent-spec.md section 7: tier, temperature, tokens, reasoning, JSON. Row for
+# row, except that compose has 5000 tokens, not 3000 (the reason is in the file).
 SPEC_TABLE = {
     "router": ("fast", 0.0, 400, "low", True),
-    "compose": ("smart", 0.4, 3000, "medium", True),
+    "compose": ("smart", 0.4, 5000, "medium", True),
     "nutrition": ("fast", 0.0, 600, "low", True),
     "respond": ("fast", 0.7, 3000, "low", False),
     "enrich": ("fast", 0.3, 2000, "low", True),

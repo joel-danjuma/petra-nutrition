@@ -684,6 +684,8 @@ class FakeRetriever(Retriever):
 
     def __init__(self, *recipes: HydratedRecipe) -> None:
         self.recipes = list(recipes)
+        # Every recipe's method, for a test that reads one.
+        self.methods: tuple[str, ...] = ()
         self.queries: list[HybridQuery] = []
         self.fail: BaseException | None = None
 
@@ -694,4 +696,11 @@ class FakeRetriever(Retriever):
         return [
             FusedCandidate(recipe, 1.0 / (RRF_K + rank), pantry_rank=rank)
             for rank, recipe in enumerate(self.recipes[: query.limit], start=1)
+        ]
+
+    async def documents(self, ids: Sequence[str]) -> list[RecipeDocument]:
+        known = {r.id: r for r in self.recipes}
+        return [
+            RecipeDocument(r.id, r.title, None, r.cuisine, (), r.ingredients, self.methods)
+            for r in (known[i] for i in ids if i in known)
         ]

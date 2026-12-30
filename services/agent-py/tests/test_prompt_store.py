@@ -16,14 +16,14 @@ def write(root: Path, name: str, version: int, front: str, body: str = "Hi {{who
 def test_the_packaged_chat_prompt_is_pinned_and_says_who_it_is() -> None:
     prompt = PROMPTS.pinned("chat_system")
 
-    assert (prompt.id, prompt.version) == ("chat_system", 1)
+    assert (prompt.id, prompt.version) == ("chat_system", 2)
     assert prompt.placeholders == {
         "pantry",
         "diets",
         "health_goals",
         "allergies",
         "profile_note",
-        "recipes",
+        "briefing",
     }
     assert prompt.description
 

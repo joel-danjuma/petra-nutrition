@@ -469,6 +469,7 @@ class ChatResponse(BaseModel):
     structuredData: Any | None = None
     suggestions: list[str] | None = None
     recipeId: str | None = None
+    recipeIds: Annotated[list[str] | None, Field(max_length=3)] = None
     confidence: float | None = None
     model: str | None = None
     tokensUsed: float | None = None

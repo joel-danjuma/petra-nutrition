@@ -18,7 +18,7 @@ import type { RecipeWire } from '@/lib/wire';
  * Drawn as cook mode's own front door — the dark surface, the dish, the first
  * step, and "Start cook mode" as the one emphasised action — so a recipe
  * request never ends on prose alone. Two sources feed it: a recipe from the
- * library (`recipeId`), and a dish the assistant composed (`generatedRecipe`),
+ * library (`recipeId`; up to three, drawn `compact` so they can be compared), and a dish the assistant composed (`generatedRecipe`),
  * which has to be saved before cook mode can open it.
  */
 function CookCardFrame({
@@ -106,7 +106,14 @@ const DarkGhost = ({ children }: { children: ReactNode }) => (
 
 /* ------------------------------------------------------------- library dish */
 
-export function LibraryCookCard({ recipeId }: { recipeId: string }) {
+export function LibraryCookCard({
+  recipeId,
+  compact = false,
+}: {
+  recipeId: string;
+  /** One of several choices: the dish and its actions, without the first step. */
+  compact?: boolean;
+}) {
   const recipe = useApiQuery(
     a => a.client.get<RecipeWire>(`/recipes/${recipeId}`),
     [recipeId]
@@ -115,7 +122,7 @@ export function LibraryCookCard({ recipeId }: { recipeId: string }) {
   if (recipe.status === 'loading') {
     return (
       <div
-        className="h-48 animate-pulse rounded-lg bg-signature-dark"
+        className={`${compact ? 'h-32' : 'h-48'} animate-pulse rounded-lg bg-signature-dark`}
         aria-label="Loading the recipe"
       />
     );
@@ -149,9 +156,9 @@ export function LibraryCookCard({ recipeId }: { recipeId: string }) {
       ]
         .filter(Boolean)
         .join(' · ')}
-      firstStep={steps[0]?.instruction}
+      firstStep={compact ? undefined : steps[0]?.instruction}
       stepCount={steps.length}
-      ingredients={ingredients}
+      ingredients={compact ? [] : ingredients}
       actions={
         <>
           {steps.length ? (

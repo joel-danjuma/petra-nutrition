@@ -5,7 +5,7 @@ parameters. Terms become regular expressions here, escaped, so a blocked term
 or a pantry item called "c++" or "salt|pepper" is matched literally.
 """
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from importlib import resources
 from typing import Any, LiteralString
 
@@ -14,7 +14,13 @@ from psycopg.rows import DictRow, dict_row
 from psycopg_pool import AsyncConnectionPool
 
 from petra_agent.adapters.postgres_index import vector_literal
-from petra_agent.ports import FusedCandidate, HybridQuery, HydratedRecipe, Retriever
+from petra_agent.ports import (
+    FusedCandidate,
+    HybridQuery,
+    HydratedRecipe,
+    RecipeDocument,
+    Retriever,
+)
 
 # A packaged file, read once. Request values only ever reach it as parameters.
 HYBRID_SQL = (resources.files("petra_agent") / "queries" / "hybrid.sql").read_text()
@@ -23,6 +29,12 @@ _TUNE_HNSW: LiteralString = (
     "SELECT set_config('hnsw.ef_search', %s, true),"
     " set_config('hnsw.iterative_scan', 'strict_order', true)"
 )
+
+_DOCUMENTS: LiteralString = """
+    SELECT id, title, description, cuisine, dietary_tags, ingredient_names, instructions
+    FROM agent.recipe_document_v
+    WHERE id = ANY(%s::text[])
+"""
 
 # Outside a bracket expression, these are the characters an ARE gives meaning.
 _ARE_SPECIAL = frozenset("\\^$.|?*+()[]{}")
@@ -89,6 +101,18 @@ def _candidate(row: DictRow) -> FusedCandidate:
     )
 
 
+def _document(row: DictRow) -> RecipeDocument:
+    return RecipeDocument(
+        id=row["id"],
+        title=row["title"],
+        description=row["description"],
+        cuisine=row["cuisine"],
+        tags=tuple(row["dietary_tags"] or ()),
+        ingredient_names=tuple(row["ingredient_names"]),
+        instructions=tuple(row["instructions"]),
+    )
+
+
 class PgRetriever(Retriever):
     def __init__(self, pool: Pool) -> None:
         self._pool = pool
@@ -103,6 +127,13 @@ class PgRetriever(Retriever):
             await cursor.execute(HYBRID_SQL, parameters(query))
             rows = await cursor.fetchall()
         return [_candidate(row) for row in rows]
+
+    async def documents(self, ids: Sequence[str]) -> list[RecipeDocument]:
+        async with self._pool.connection() as connection:
+            cursor = connection.cursor(row_factory=dict_row)
+            await cursor.execute(_DOCUMENTS, [list(ids)])
+            rows = {row["id"]: row for row in await cursor.fetchall()}
+        return [_document(rows[i]) for i in dict.fromkeys(ids) if i in rows]
 
 
 async def _tune_hnsw(connection: AsyncConnection[Any], k: int) -> None:

@@ -137,6 +137,17 @@ async def test_each_signal_contributes_at_most_per_signal_and_limit_cuts_the_fus
     assert ids(wider) == ["r4", "r3", "r2"]
 
 
+async def test_documents_reads_the_method_in_the_order_asked(db: Database) -> None:
+    await seed(db.admin, "a", "Bean stew", ["beans"], ["Soak the beans.", "Simmer them."])
+    await seed(db.admin, "b", "Rice", ["rice"], ["Boil the rice."], cuisine="Thai")
+
+    got = await db.search.documents(["b", "gone", "a", "b"])
+
+    assert [d.id for d in got] == ["b", "a"]
+    assert (got[0].cuisine, got[0].ingredient_names) == ("Thai", ("rice",))
+    assert [step.split(".")[0] for step in got[1].instructions] == ["Soak the beans", "Simmer them"]
+
+
 async def test_no_signal_means_no_query(db: Database) -> None:
     assert await db.search.retrieve(query(pantry=(("",),), text=" a ")) == []
 

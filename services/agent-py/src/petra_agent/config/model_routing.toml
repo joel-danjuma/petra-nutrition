@@ -28,7 +28,9 @@ json = true
 [roles.compose]
 tier = "smart"
 temperature = 0.4
-max_tokens = 3000
+# 3000 in section 7. Medium reasoning is spent from the same budget, and a
+# recipe cut off partway is not JSON: it costs the turn its one repair.
+max_tokens = 5000
 reasoning_effort = "medium"
 json = true
 fallback_tier = "fast"

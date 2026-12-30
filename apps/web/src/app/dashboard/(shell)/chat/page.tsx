@@ -166,9 +166,15 @@ export default function ChatPage() {
                     savedId={msg.savedRecipeId}
                     onSave={() => chat.saveRecipe(msg.key)}
                   />
-                ) : reply?.recipeId ? (
-                  <LibraryCookCard recipeId={reply.recipeId} />
-                ) : null}
+                ) : (
+                  reply?.recipeIds.map(id => (
+                    <LibraryCookCard
+                      key={id}
+                      recipeId={id}
+                      compact={reply.recipeIds.length > 1}
+                    />
+                  ))
+                )}
 
                 {/* What was decided for them, and what could not be done. */}
                 {notes.length ? (

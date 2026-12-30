@@ -13,7 +13,7 @@ from petra_agent.auth import require_internal_key
 from petra_agent.chat.graph import run_chat_turn
 from petra_agent.chat.nodes import ChatDeps
 from petra_agent.chat.stream import ChatEventStream
-from petra_agent.chat.turn import DEFAULT_MAX_RETRIEVED, Message, Reply, Turn
+from petra_agent.chat.turn import DEFAULT_MAX_RETRIEVED, ComposedRecipe, Message, Reply, Turn
 from petra_agent.enrich import RecipeToEnrich, enrich_recipe, grounded_nutrition
 from petra_agent.errors import AgentError
 from petra_agent.meal_plan import PlanRequest, generate_meal_plan
@@ -44,6 +44,7 @@ def _chat_deps(request: Request) -> ChatDeps:
         retrieval=RecipeRetrieval(current.clients.retriever, current.ready_embedder),
         models=current.models,
         prompts=PROMPTS,
+        foods=current.foods,
     )
 
 
@@ -52,12 +53,48 @@ def _chat_response(reply: Reply) -> dict[str, Any]:
         content=reply.content,
         type=contract.ChatResponseType(reply.type),
         recipeId=reply.recipe_id,
+        recipeIds=list(reply.recipe_ids) or None,
+        generatedRecipe=None if reply.recipe is None else _generated_recipe(reply.recipe),
+        nutrition=None if reply.nutrition is None else breakdown_to_contract(reply.nutrition),
+        assumptions=list(reply.assumptions),
         model=reply.model_id,
         tokensUsed=reply.tokens_used,
         compromises=list(reply.compromises),
     )
     # zod's .optional() rejects null, so absent fields are left out.
     return response.model_dump(mode="json", exclude_none=True)
+
+
+def _generated_recipe(recipe: ComposedRecipe) -> contract.GeneratedRecipe:
+    # Through validation, not field by field: the contract's own bounds apply.
+    return contract.GeneratedRecipe.model_validate(
+        {
+            "title": recipe.title,
+            "description": recipe.description,
+            "cuisine": recipe.cuisine,
+            "servings": recipe.servings,
+            "prepTime": recipe.prep_time,
+            "cookTime": recipe.cook_time,
+            "difficulty": recipe.difficulty,
+            "ingredients": [
+                {
+                    "name": i.name,
+                    "amount": i.amount,
+                    "unit": i.unit,
+                    "notes": i.notes,
+                    "staple": i.staple,
+                }
+                for i in recipe.ingredients
+            ],
+            "instructions": [
+                {"step": s.step, "instruction": s.instruction, "duration": s.duration, "tip": s.tip}
+                for s in recipe.steps
+            ],
+            "safetyNote": recipe.safety_note,
+            "zeroWasteNote": recipe.zero_waste_note,
+            "inspiredBy": list(recipe.inspired_by),
+        }
+    )
 
 
 def _turn(body: contract.ChatRequest) -> Turn:
