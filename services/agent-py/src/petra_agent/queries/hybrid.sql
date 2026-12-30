@@ -58,31 +58,51 @@ WITH eligible AS NOT MATERIALIZED (
 ),
 
 -- An ingredient line is covered when, for some term list, every one of that
--- list's patterns matches it.
+-- list's patterns matches it. That is worked out per distinct name, one
+-- pattern at a time. Postgres caches only 32 compiled regexes, and a real
+-- pantry has well over a hundred: testing every pattern against each line in
+-- turn recompiles all of them for every line, which took longer than the
+-- statement timeout on a library of 799 recipes. The LATERAL makes patterns
+-- the outer loop whatever the planner would choose, and OFFSET 0 stops it
+-- from flattening that away, so each pattern is compiled once.
+pantry_names AS MATERIALIZED (
+    SELECT DISTINCT i.name
+    FROM agent.recipe_ingredient_v i
+    WHERE cardinality(%(term_patterns)s::text[]) > 0
+),
+
+pattern_matches AS MATERIALIZED (
+    SELECT p.pattern, m.name
+    FROM (SELECT DISTINCT pattern FROM unnest(%(term_patterns)s::text[]) AS u(pattern)) p
+    CROSS JOIN LATERAL (
+        SELECT n.name FROM pantry_names n WHERE n.name ~* p.pattern OFFSET 0
+    ) m
+),
+
+covered_names AS MATERIALIZED (
+    SELECT DISTINCT m.name
+    FROM unnest(
+           %(term_items)s::int[],
+           %(term_patterns)s::text[],
+           %(term_counts)s::int[]
+         ) AS t(item, pattern, terms)
+    JOIN pattern_matches m ON m.pattern = t.pattern
+    GROUP BY m.name, t.item, t.terms
+    HAVING count(*) = t.terms
+),
+
 pantry AS (
     SELECT id, ROW_NUMBER() OVER (ORDER BY coverage DESC, rating DESC NULLS LAST, id) AS rank
     FROM (
         SELECT e.id, e.rating,
-               count(DISTINCT lower(i.name)) FILTER (WHERE c.covered)::float8
+               count(DISTINCT lower(i.name)) FILTER (WHERE c.name IS NOT NULL)::float8
                  / count(DISTINCT lower(i.name)) AS coverage
         FROM eligible e
         JOIN agent.recipe_ingredient_v i ON i.recipe_id = e.id
-        CROSS JOIN LATERAL (
-            SELECT EXISTS (
-                SELECT 1
-                FROM unnest(
-                       %(term_items)s::int[],
-                       %(term_patterns)s::text[],
-                       %(term_counts)s::int[]
-                     ) AS t(item, pattern, terms)
-                WHERE i.name ~* t.pattern
-                GROUP BY t.item, t.terms
-                HAVING count(*) = t.terms
-            ) AS covered
-        ) c
+        LEFT JOIN covered_names c ON c.name = i.name
         WHERE cardinality(%(term_patterns)s::text[]) > 0
         GROUP BY e.id, e.rating
-        HAVING bool_or(c.covered)
+        HAVING bool_or(c.name IS NOT NULL)
         ORDER BY coverage DESC, e.rating DESC NULLS LAST, e.id
         LIMIT %(per_signal)s::int
     ) scored

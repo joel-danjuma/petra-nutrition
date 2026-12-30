@@ -8,6 +8,7 @@ import pytest
 from fakes import FakeLLM, FakeRecipeStore, StoredRecipe, ingredients
 from harness import AUTHED, app_with, capture_logs, serve
 from petra_agent.meal_plan import PlanRequest, generate_meal_plan
+from petra_agent.ports import FusedCandidate, HybridQuery, Retriever
 from petra_agent.retrieval import RecipeRetrieval
 from petra_agent.structured import StructuredOutputError
 
@@ -129,6 +130,40 @@ async def test_a_plan_still_unsafe_after_the_repair_is_never_returned() -> None:
         await run(FakeLLM(unsafe, unsafe))
 
     assert "peanut" not in repr(logs)
+
+
+class TimedOut(Retriever):
+    async def retrieve(self, query: HybridQuery) -> list[FusedCandidate]:
+        raise TimeoutError("canceling statement due to statement timeout")
+
+
+OWN_DISHES = plan(
+    [meal("lunch", "Bean salad", "beans"), meal("dinner", "Dal", "lentils")],
+    [meal("lunch", "Tomato soup", "tomatoes"), meal("dinner", "Veg curry", "cauliflower")],
+)
+
+
+async def test_a_failed_search_still_gets_a_plan() -> None:
+    llm = FakeLLM(OWN_DISHES)
+
+    with capture_logs() as logs:
+        result = await generate_meal_plan(REQUEST, RecipeRetrieval(TimedOut()), llm)
+
+    assert len(result.days) == 2
+    assert "none matched; plan your own dishes" in llm.calls[0][1][0].content
+    [warning] = [e for e in logs if e["log_level"] == "warning"]
+    assert warning["error"] == "TimeoutError"
+    assert "peanut" not in repr(logs)
+
+
+async def test_a_plan_made_without_the_library_is_still_checked_for_allergies() -> None:
+    unsafe = plan(
+        [meal("lunch", "Satay", "peanut butter"), meal("dinner", "Dal", "lentils")],
+        [meal("lunch", "Soup", "leeks"), meal("dinner", "Curry", "chickpeas")],
+    )
+
+    with pytest.raises(StructuredOutputError):
+        await generate_meal_plan(REQUEST, RecipeRetrieval(TimedOut()), FakeLLM(unsafe, unsafe))
 
 
 async def test_the_route_answers_in_the_contract_shape() -> None:
